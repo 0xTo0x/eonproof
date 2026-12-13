@@ -21,6 +21,8 @@ function when(timestamp: number): string {
 }
 
 const field = "selectable w-full rounded-lg border border-line bg-card px-3 py-2 font-mono text-sm text-ink";
+/** Pages of entries read for one puzzle before the page gives up and says there are more. */
+const MOST_PAGES = 100;
 const isPuzzle = (text: string) => /^[1-9][0-9]{0,2}$/.test(text);
 
 /** Makes the memo for an entry, and lists a puzzle's entries and checks them against an answer. All of it in the browser. */
@@ -95,10 +97,20 @@ function Check() {
     setRight(null);
     setListed({ state: "working" });
     try {
-      const response = await fetch(`/api/hunt/${puzzle}`, { cache: "no-store" });
-      if (!response.ok) return setListed({ state: "problem", text: response.status === 429 ? "Too many requests from here just now. Try again in a minute." : "The explorer could not list the entries just now." });
-      const body = (await response.json()) as { entries: Entry[]; more: boolean };
-      setListed({ state: "listed", puzzle, entries: body.entries, more: body.more });
+      // The list comes a page at a time. Every page is read, so that entries made late are checked like
+      // the first ones; a puzzle with more entries than this many pages hold says so.
+      const entries: Entry[] = [];
+      let after: string | null = null;
+      let more = true;
+      for (let page = 0; more && page < MOST_PAGES; page++) {
+        const response: Response = await fetch(`/api/hunt/${puzzle}${after === null ? "" : `?after=${after}`}`, { cache: "no-store" });
+        if (!response.ok) return setListed({ state: "problem", text: response.status === 429 ? "Too many requests from here just now. Try again in a minute." : "The explorer could not list the entries just now." });
+        const body = (await response.json()) as { entries: Entry[]; more: boolean; next?: string | null };
+        entries.push(...body.entries);
+        after = body.next ?? null;
+        more = body.more && after !== null;
+      }
+      setListed({ state: "listed", puzzle, entries, more });
     } catch {
       setListed({ state: "problem", text: "The explorer could not be reached." });
     }
