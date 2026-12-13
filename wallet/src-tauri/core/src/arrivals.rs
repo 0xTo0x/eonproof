@@ -41,8 +41,7 @@ pub fn arrivals_impl(app: &App, address: String, after: u64) -> Reply<Arrivals> 
         }
     };
     let Ok(status) = client::call(node, "GET", "/status", "") else { return Ok(not_yet) };
-    let block_time = status["block_time_secs"].as_u64().unwrap_or(0);
-    let behind = status["light"].as_bool().unwrap_or(false) && status["tip_time"].as_u64().is_some_and(|at| at + 30 * block_time.max(60) < eonproof::node::unix_now());
+    let behind = status["light"].as_bool().unwrap_or(false) && crate::tip_is_old(&status, eonproof::node::unix_now());
     let history = explorer.parse::<SocketAddr>().ok().and_then(|addr| client::call(addr, "GET", &format!("/api/address/{address}"), "").ok());
     let Some(rows) = history.as_ref().and_then(|reply| reply["transactions"].as_array()).filter(|_| !behind) else { return Ok(not_yet) };
     let payments = rows

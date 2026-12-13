@@ -876,7 +876,7 @@ fn search_round(app: &App, password: &str, beside: &str, master: &Entropy, last_
     }
     // A node still downloading the chain gains many blocks between rounds, and
     // may not know of an account yet. One that has stopped gaining has been asked properly.
-    let settled = connected && last_height.is_some_and(|before| height <= before + 2);
+    let settled = connected && last_height.is_some_and(|before| height <= before.saturating_add(2));
     *last_height = Some(height);
     !settled
 }
@@ -1441,6 +1441,16 @@ pub fn show_addresses_for(genesis: &str, chain_id: u32, claimed_prefix: Option<&
     known
 }
 
+/// Whether a node working from headers has a newest block old enough that it has
+/// plainly fallen behind: thirty blocks' time, and never less than half an hour.
+///
+/// The figures come from the node, which need not be this wallet's own or an
+/// honest one, so no sum of them may overflow: this build stops on an overflow.
+pub(crate) fn tip_is_old(status: &Value, now: u64) -> bool {
+    let block_time = status["block_time_secs"].as_u64().unwrap_or(0);
+    status["tip_time"].as_u64().is_some_and(|at| at.saturating_add(block_time.max(60).saturating_mul(30)) < now)
+}
+
 pub fn overview_impl(app: &App) -> Reply<Overview> {
     let (address, node, explorer) = {
         let mut inner = app.lock()?;
@@ -1475,8 +1485,7 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
         Err(problem) if light => return Ok(Overview::offline(problem)),
         Err(problem) => return Err(problem),
     };
-    let block_time = status["block_time_secs"].as_u64().unwrap_or(0);
-    let behind = light && status["tip_time"].as_u64().is_some_and(|at| at + 30 * block_time.max(60) < eonproof::node::unix_now());
+    let behind = light && tip_is_old(&status, eonproof::node::unix_now());
     let history = explorer
         .parse::<SocketAddr>()
         .ok()
@@ -1626,7 +1635,7 @@ fn build_payment_and_charge(app: &App, to: &str, amount: &str, memo: &str) -> Re
         // A network that started before memos existed accepts them from a set block onwards.
         let status = client::call(node, "GET", "/status", "")?;
         let (height, from) = (status["height"].as_u64().unwrap_or(0), status["upgrade_height"].as_u64().unwrap_or(0));
-        if height + 1 < from {
+        if height.saturating_add(1) < from {
             return Err(format!("This network accepts memos from block {from}; it is at block {height} now. Send without a memo, or wait."));
         }
     }

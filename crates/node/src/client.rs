@@ -105,7 +105,7 @@ pub const VALID_FOR_SECS_PREPARED: u64 = 7 * VALID_FOR_SECS;
 pub fn valid_until_after(status: &Value, secs: u64) -> Option<u64> {
     let height = status["height"].as_u64()?;
     let from = status["expiry_height"].as_u64()?;
-    if height + 1 < from {
+    if height.saturating_add(1) < from {
         return None;
     }
     let blocks = secs / status["block_time_secs"].as_u64().filter(|secs| *secs > 0)?;
@@ -192,7 +192,7 @@ pub fn opening_charge(rpc: SocketAddr, from: &eonproof_core::sig::Address, to: &
     let (Some(from_height), Some(coins)) = (status["account_charge_height"].as_u64(), status["account_charge_coins"].as_str()) else {
         return Ok(0);
     };
-    if status["height"].as_u64().unwrap_or(0) + 1 < from_height {
+    if status["height"].as_u64().unwrap_or(0).saturating_add(1) < from_height {
         return Ok(0);
     }
     // An account is made by receiving coins and never removed, and it cannot have spent them all without a nonce to show for it.
