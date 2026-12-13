@@ -141,6 +141,8 @@ const CANDIDATE_HEADERS_DEADLINE: Duration = Duration::from_secs(15 * 60);
 const RETURN_TXS_FROM_BLOCKS: u64 = 200;
 /// Remembered ids of transactions already found invalid, to avoid re-checking them.
 const MAX_REJECTED_CACHE: usize = 20_000;
+/// Remembered hashes of blocks refused because their branch cannot be followed block by block.
+const MAX_REFUSED_BLOCKS: usize = 4096;
 /// During a chain replacement the peer must sustain at least this download
 /// rate, measured generously as bytes plus a per-block allowance.
 const CANDIDATE_MIN_BYTES_PER_SEC: u64 = 100_000;
@@ -771,6 +773,7 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         config,
         candidate: None,
         rejected_txs: HashSet::new(),
+        refused_blocks: RefusedBlocks::default(),
         signature_failures: SignatureFailures::default(),
         job_dirty: true,
         last_job: Instant::now(),
@@ -1221,6 +1224,35 @@ impl SignatureFailures {
     }
 }
 
+/// Hashes of blocks the chain refused as `InsufficientWork` or `ForkTooDeep`
+/// at the current tip. Such a block is not stored, so the chain does not know
+/// it the next time it arrives, and its sender is kept. Both answers are
+/// decided from the header and what the chain holds, so until the tip moves
+/// a block with the same hash would get the same answer again.
+#[derive(Default)]
+struct RefusedBlocks {
+    hashes: HashSet<Hash32>,
+}
+
+impl RefusedBlocks {
+    fn contains(&self, hash: &Hash32) -> bool {
+        self.hashes.contains(hash)
+    }
+
+    fn remember(&mut self, hash: Hash32) {
+        // Each entry cost its sender a proof of work, but a cheap one on a
+        // branch far behind; starting over when full bounds the memory.
+        if self.hashes.len() >= MAX_REFUSED_BLOCKS {
+            self.hashes.clear();
+        }
+        self.hashes.insert(hash);
+    }
+
+    fn clear(&mut self) {
+        self.hashes.clear();
+    }
+}
+
 struct Node {
     chain: Chain,
     mempool: Mempool,
@@ -1259,6 +1291,8 @@ struct Node {
     candidate: Option<Candidate>,
     /// Witness hashes of transactions already rejected at the current tip.
     rejected_txs: HashSet<Hash32>,
+    /// Blocks already refused at the current tip as not worth following.
+    refused_blocks: RefusedBlocks,
     /// Signature failures in the current minute that could not be proved to be
     /// the relaying peer's fault: per source, and per source and account.
     signature_failures: SignatureFailures,
@@ -1814,6 +1848,8 @@ impl Node {
 
     fn on_new_tip(&mut self, returned: Vec<Tx>) {
         self.rejected_txs.clear();
+        // What was too far behind the old tip is judged again against the new one.
+        self.refused_blocks.clear();
         self.mempool.set_next_height(self.chain.height() + 1);
         self.mempool.revalidate(self.chain.tip_state(), returned);
         self.refresh_job();
@@ -1829,10 +1865,18 @@ impl Node {
     /// Handles a block a peer sent. Returns false if processing of further
     /// blocks from the same message should stop.
     fn on_peer_block(&mut self, id: u64, block: &Block, relay: bool) -> bool {
+        // A block refused a moment ago is answered the same way without being
+        // handed to the chain again: it would be encoded and its header
+        // checked once more for every copy a peer cares to send.
+        let hash = block.hash();
+        if self.refused_blocks.contains(&hash) {
+            self.consider_candidate(id);
+            return false;
+        }
         match self.accept_block(block, Some(id), relay) {
             Ok(_) => {
                 if let Some(peer) = self.peers.get_mut(&id) {
-                    peer.sync_tip = Some(block.hash());
+                    peer.sync_tip = Some(hash);
                 }
                 true
             }
@@ -1845,6 +1889,7 @@ impl Node {
             // too far behind to track block by block. If the peer claims more
             // total work than we have, check that claim by headers instead.
             Err(BlockError::ForkTooDeep) | Err(BlockError::InsufficientWork) => {
+                self.refused_blocks.remember(hash);
                 self.consider_candidate(id);
                 false
             }
@@ -2520,6 +2565,39 @@ impl Node {
                 };
                 let _ = reply.send(result);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hash(n: u32) -> Hash32 {
+        let mut bytes = [0u8; 32];
+        bytes[..4].copy_from_slice(&n.to_le_bytes());
+        Hash32(bytes)
+    }
+
+    #[test]
+    fn refused_blocks_are_remembered_until_cleared_and_never_past_the_limit() {
+        let mut refused = RefusedBlocks::default();
+        assert!(!refused.contains(&hash(1)));
+        refused.remember(hash(1));
+        refused.remember(hash(1));
+        assert!(refused.contains(&hash(1)));
+        assert!(!refused.contains(&hash(2)));
+        assert_eq!(refused.hashes.len(), 1);
+
+        // The tip moved: nothing is remembered.
+        refused.clear();
+        assert!(!refused.contains(&hash(1)));
+
+        // However many are refused, no more than the limit are held.
+        for n in 0..(3 * MAX_REFUSED_BLOCKS as u32 + 7) {
+            refused.remember(hash(n));
+            assert!(refused.contains(&hash(n)));
+            assert!(refused.hashes.len() <= MAX_REFUSED_BLOCKS);
         }
     }
 }
