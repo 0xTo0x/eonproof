@@ -63,6 +63,8 @@ const ADDRESS_TXS_SHOWN: usize = 50;
 const STAMPS_SHOWN: usize = 20;
 /// Entries to one puzzle listed in one answer, oldest first. The rest follow a page at a time.
 const HUNT_ENTRIES_PER_PAGE: usize = 500;
+/// Keys kept for one address and one puzzle. An address pays for each it gives.
+const HUNT_KEYS_KEPT: usize = 8;
 /// Blocks indexed per pass, so that a long catch-up never holds the index lock
 /// or monopolises the node for long.
 const INDEX_BATCH: u64 = 200;
@@ -117,9 +119,24 @@ struct Index {
     by_stamp: HashMap<[u8; 32], Vec<TxPos>>,
     /// Payments that enter a puzzle (see `hunt`), by the puzzle's number, oldest first.
     by_hunt: HashMap<u32, Vec<TxPos>>,
+    /// The keys an address has given to open its entries to a puzzle, with where each was given.
+    hunt_keys: HashMap<(u32, Address), Vec<(TxPos, crate::hunt::Key)>>,
 }
 
 impl Index {
+    /// Forgets the newest block, which is no longer part of the chain. The lists of places are
+    /// left as they are, because whoever reads one checks what is at each place now; the keys
+    /// are read from here and nowhere else, so those the block gave go with it.
+    fn pop(&mut self) {
+        if self.blocks.pop().is_some() {
+            let height = self.blocks.len() as u64;
+            self.hunt_keys.retain(|_, keys| {
+                keys.retain(|((at, _), _)| *at < height);
+                !keys.is_empty()
+            });
+        }
+    }
+
     fn push(&mut self, block: &Block) {
         let height = self.blocks.len() as u64;
         for (i, tx) in block.txs.iter().enumerate() {
@@ -148,6 +165,13 @@ impl Index {
                     let list = self.by_hunt.entry(puzzle).or_default();
                     if list.last() != Some(&pos) {
                         list.push(pos);
+                    }
+                }
+                if let Some((puzzle, key)) = crate::hunt::key_in(memo) {
+                    // The first few an address gives are kept; it has no use for more than its entries.
+                    let list = self.hunt_keys.entry((puzzle, tx.body.from)).or_default();
+                    if list.len() < HUNT_KEYS_KEPT {
+                        list.push((pos, key));
                     }
                 }
             }
@@ -189,7 +213,7 @@ fn update_index(client: &NodeClient, index: &Mutex<Index>) -> bool {
                 if let Ok(mut guard) = index.lock() {
                     // Only pop if nothing changed while the lock was released.
                     if guard.blocks.len() as u64 == top.0 + 1 {
-                        guard.blocks.pop();
+                        guard.pop();
                     }
                 }
             }
@@ -541,8 +565,9 @@ impl Explorer {
     /// The confirmed entries to a puzzle, oldest first, a page at a time:
     /// `?after=HEIGHT,POSITION` gives those that follow that place in the chain,
     /// and an answer with more to come says where to go on from in `next`.
-    /// Entries say who entered and when, not whether they were right: that
-    /// shows once the answer is known.
+    /// An entry says who sealed it and when, and carries the keys that address
+    /// has given since, any of which may open it. Whether it is right shows
+    /// once it is opened and the answer is known.
     fn api_hunt(&self, text: &str, query: &str) -> Page {
         let Some(puzzle) = text.parse::<u32>().ok().filter(|n| (1..=crate::hunt::MAX_PUZZLE).contains(n) && n.to_string() == text) else {
             return Page::BadRequest(format!("expected a puzzle number from 1 to {}", crate::hunt::MAX_PUZZLE));
@@ -560,6 +585,7 @@ impl Explorer {
         };
         let next = positions.last().filter(|_| more).map(|(height, i)| format!("{height},{i}"));
         let mut entries = Vec::new();
+        let mut sealed_by = Vec::new();
         // Entries in one block are read from one copy of it.
         let mut held: Option<(u64, Option<Block>)> = None;
         for (height, i) in positions {
@@ -583,6 +609,15 @@ impl Explorer {
                 "position": i,
                 "timestamp": block.header.timestamp,
             }));
+            sealed_by.push(((height, i), tx.body.from));
+        }
+        // An entry is opened by a key its own address gave later in the chain than the seal.
+        {
+            let Ok(index) = self.index.lock() else { return Page::Unavailable };
+            for (entry, (place, by)) in entries.iter_mut().zip(sealed_by) {
+                let keys = index.hunt_keys.get(&(puzzle, by)).map(Vec::as_slice).unwrap_or(&[]);
+                entry["keys"] = keys.iter().filter(|(at, _)| *at > place).map(|((height, i), key)| json!({ "key": eonproof_core::codec::to_hex(key), "block_height": height, "position": i })).collect();
+            }
         }
         Page::Json(json!({ "puzzle": puzzle, "entries": entries, "more": more, "next": next }))
     }
@@ -1539,6 +1574,19 @@ pub fn utc(timestamp: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_given_in_a_block_that_is_replaced_goes_with_it() {
+        let row = || BlockRow { hash: Hash32([0; 32]), timestamp: 0, miner: Address([0; 32]), difficulty: 1, txs: 0, size: 0 };
+        let mut index = Index { blocks: vec![row(), row(), row()], ..Index::default() };
+        let who = (4, Address([1; 32]));
+        index.hunt_keys.insert(who, vec![((1, 0), [1; 16]), ((2, 3), [2; 16])]);
+        index.hunt_keys.insert((4, Address([2; 32])), vec![((2, 0), [3; 16])]);
+        index.pop();
+        assert_eq!(index.blocks.len(), 2);
+        assert_eq!(index.hunt_keys.get(&who), Some(&vec![((1, 0), [1; 16])]));
+        assert_eq!(index.hunt_keys.len(), 1, "an address left with no key is forgotten");
+    }
 
     #[test]
     fn a_puzzles_entries_are_paged_in_the_chains_order_and_each_once() {

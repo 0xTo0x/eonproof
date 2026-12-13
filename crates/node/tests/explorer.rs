@@ -190,12 +190,22 @@ fn explorer_shows_blocks_transactions_and_addresses() {
     let mined: f64 = supply["issued_coins"].as_str().unwrap().parse().unwrap();
     assert!(mined >= 100.0 + 50.0, "the allocation and at least one reward: {mined}");
 
-    // A puzzle hunt: an entry is a payment to oneself whose memo fingerprints the answer with the sender's address.
-    let entry = eonproof::hunt::fingerprint(2, "nonce", &alice_addr);
+    // A puzzle hunt: an entry is sealed by a payment to oneself whose memo fingerprints the answer with
+    // the sender's address and a key, and opened by a later payment whose memo gives the key.
+    let key = [9u8; 16];
+    let entry = eonproof::hunt::fingerprint(2, "nonce", &alice_addr, &key);
     let memo = eonproof::hunt::memo_for(2, &entry).into_bytes();
     let tx = Tx::transfer_with_memo(params.chain_id, &alice, alice_addr, 1, 10_000, alice_addr, 1, memo, false).unwrap();
     let entered = node.submit_tx(tx).unwrap();
     wait_for("the explorer to index the entry", || get(addr, &format!("/tx/{entered}")).0 == 200);
+    assert_eq!(json("/api/hunt/2").1["entries"][0]["keys"].as_array().map(Vec::len), Some(0), "sealed, and not opened yet");
+    let opening = eonproof::hunt::key_memo(2, &key).into_bytes();
+    let tx = Tx::transfer_with_memo(params.chain_id, &alice, alice_addr, 2, 10_000, alice_addr, 1, opening, false).unwrap();
+    let opened = node.submit_tx(tx).unwrap();
+    wait_for("the explorer to index the opening", || get(addr, &format!("/tx/{opened}")).0 == 200);
+    let keys = json("/api/hunt/2").1["entries"][0]["keys"].clone();
+    assert_eq!((keys.as_array().map(Vec::len), keys[0]["key"].as_str()), (Some(1), Some("09".repeat(16).as_str())));
+    assert!(keys[0]["block_height"].as_u64() > json("/api/hunt/2").1["entries"][0]["block_height"].as_u64());
     let (status, v) = json("/api/hunt/2");
     assert_eq!((status, v["entries"].as_array().map(Vec::len), v["more"].as_bool()), (200, Some(1), Some(false)));
     let listed = &v["entries"][0];
