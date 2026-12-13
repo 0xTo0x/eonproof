@@ -337,7 +337,7 @@ pub fn shared_prepare_impl(app: &App, name: String, to: String, amount: String, 
     let chain_id = u32::try_from(client::field_u64(&status, "chain_id")?).map_err(|_| "The node did not say which network it is on.")?;
     check_network(app, &mut inner, &genesis, chain_id)?;
     let (height, opens_at) = (status["height"].as_u64().unwrap_or(0), status["upgrade_height"].as_u64().unwrap_or(0));
-    if height + 1 < opens_at {
+    if height.saturating_add(1) < opens_at {
         return Err(format!("This network accepts payments from shared accounts from block {opens_at}; it is at block {height} now."));
     }
     let account = client::call(node, "GET", &format!("/account/{from}"), "")?;

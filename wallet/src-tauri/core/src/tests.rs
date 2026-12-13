@@ -1490,3 +1490,26 @@ fn a_payment_that_opens_an_account_says_what_that_costs() {
     wait_for("the wallet to see it", || quote_payment_with(&app, &friend.to_string(), "2", "").is_ok_and(|q| q.opens_account.is_none()));
     node.handle.stop();
 }
+
+/// A node's figures are used in sums: the next block's height, the time by which
+/// its newest block is old. The node may be anyone's, and this build stops on an
+/// overflow, so the largest numbers a node can send must come through as answers.
+#[test]
+fn the_largest_numbers_a_node_can_send_are_answered_not_overflowed() {
+    use serde_json::json;
+    let now = 1_800_000_000;
+    assert!(crate::tip_is_old(&json!({ "tip_time": now - 3601, "block_time_secs": 120 }), now));
+    assert!(!crate::tip_is_old(&json!({ "tip_time": now - 3599, "block_time_secs": 120 }), now));
+    assert!(crate::tip_is_old(&json!({ "tip_time": now - 1801, "block_time_secs": 1 }), now), "never less than half an hour");
+    assert!(!crate::tip_is_old(&json!({ "block_time_secs": 120 }), now), "a node that gives no time is not called behind");
+    for status in [
+        json!({ "tip_time": u64::MAX, "block_time_secs": 120 }),
+        json!({ "tip_time": now, "block_time_secs": u64::MAX }),
+        json!({ "tip_time": u64::MAX, "block_time_secs": u64::MAX }),
+    ] {
+        assert!(!crate::tip_is_old(&status, now), "{status}");
+    }
+    // The last block a payment may be in, worked out from a height that cannot be added to.
+    let status = json!({ "height": u64::MAX, "expiry_height": 5, "block_time_secs": 120 });
+    let _ = eonproof::client::valid_until_after(&status, 3600);
+}

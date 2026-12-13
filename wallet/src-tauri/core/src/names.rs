@@ -225,8 +225,8 @@ fn step(app: &App, inner: &mut Inner, node: SocketAddr, status: &Value, me: &Add
         return Step::Waiting(pending, now, None);
     };
     // The registration goes in the block after the tip, which must be deep enough over the reservation.
-    let ready_at = seen_at + COMMIT_MIN_AGE;
-    if height + 1 < ready_at {
+    let ready_at = seen_at.saturating_add(COMMIT_MIN_AGE);
+    if height.saturating_add(1) < ready_at {
         let now = shown(&pending, "reserved", ready_at - (height + 1));
         return Step::Waiting(pending, now, None);
     }
@@ -287,7 +287,7 @@ pub fn names_impl(app: &App) -> Reply<Names> {
     let me = inner.unlocked()?.address;
     let status = client::call(node, "GET", "/status", "")?;
     let opens_at = status["names_height"].as_u64();
-    let open = opens_at.is_some_and(|from| status["height"].as_u64().unwrap_or(0) + 1 >= from);
+    let open = opens_at.is_some_and(|from| status["height"].as_u64().unwrap_or(0).saturating_add(1) >= from);
     let (registering, note) = if open { progress(app, &mut inner, node, &status) } else { (Vec::new(), None) };
     drop(inner);
     let held = client::call(node, "GET", &format!("/names/{me}"), "").ok();
@@ -303,7 +303,7 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
     let node = inner.node()?;
     let me = inner.unlocked()?.address;
     let status = client::call(node, "GET", "/status", "")?;
-    if !status["names_height"].as_u64().is_some_and(|from| status["height"].as_u64().unwrap_or(0) + 1 >= from) {
+    if !status["names_height"].as_u64().is_some_and(|from| status["height"].as_u64().unwrap_or(0).saturating_add(1) >= from) {
         return Err("This network does not register names yet.".into());
     }
     let genesis = status["genesis"].as_str().unwrap_or_default().to_string();
@@ -338,7 +338,7 @@ pub fn register_name_impl(app: &App, name: String, price: String) -> Reply<Names
     };
     all.push(pending.clone());
     store(app, &all)?;
-    let deposit = client::reservation_deposit(node, started_at + 1).unwrap_or(0);
+    let deposit = client::reservation_deposit(node, started_at.saturating_add(1)).unwrap_or(0);
     let sent = send(app, &mut inner, NameAction::Commit { commitment: commitment(&name, &me, &salt) }, deposit);
     all.pop();
     match sent {
