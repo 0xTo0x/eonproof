@@ -37,11 +37,17 @@ it never pays the same reference twice. A payment that did not get into a
 block before its last valid block is made again, safely, because the first
 can no longer be mined.
 
+Just after the node starts, its explorer is still indexing the chain and
+cannot yet say whether an old payment was mined. Until it can, a payment
+past its last valid block is reported as `unknown` and is not made again.
+
 For larger balances keep the key off this machine and use `prepare`, `sign`
 and `submit` by hand, or a shared account; see the integration guide.
 
 ## Tests
 
 `python3 test_deposits.py` stages a reorganisation against a pretend node.
+`python3 test_withdraw.py` runs a withdrawal against a pretend node and a
+pretend `eonproof`, through a restart that leaves the explorer's index behind.
 The withdrawal program needs `eonproof` 0.3.6 or later, which shows a
 payment's id before it is sent.

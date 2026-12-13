@@ -12,6 +12,7 @@ where the payment stands and never pays twice.
   sent       it is waiting for a block
   confirmed  it is in a block; the line says how deep
   expired    it can never go through any more; a new one was made in its place
+  unknown    the node is still reading its chain and cannot say yet; ask again
 
 That last case is what `valid_until` is for: a payment names the last block
 it may be in (--valid-for blocks from now, 720 is about a day), and once the
@@ -82,10 +83,20 @@ def main():
             record = json.load(f)
         if (record["to"], record["amount"], record["memo"]) != (a.to, a.amount, a.memo):
             sys.exit(f"{a.ref} was already used for a different payment; it is not sent again")
+        # The height is read before the transaction is looked for: a block that
+        # arrives between the two must not make a payment it holds look lost.
+        status = get(explorer, "/api/status")
+        height = status["height"]
         seen = get(explorer, f"/api/tx/{record['id']}")
         if seen and not seen.get("pending"):
             return report("confirmed", record, f"{seen['confirmations']} confirmations, block {seen['block_height']}")
-        height = get(explorer, "/api/status")["height"]
+        indexed = status.get("indexed_blocks", 0)
+        if not seen and record["valid_until"] is not None and height > record["valid_until"] and indexed <= height:
+            # The explorer finds a confirmed transaction through an index it builds in the
+            # background, from the first block again each time the node starts. Until that
+            # index holds every block, "not found" does not mean "not mined", and making
+            # the payment again could pay it twice.
+            return report("unknown", record, f"the explorer has indexed {indexed} of {height + 1} blocks and cannot yet say whether this was mined; run this again")
         if not seen and record["valid_until"] is not None and height > record["valid_until"]:
             # Past its last block and in none: it can never be mined. Keep the old record and make a new payment.
             stamp = int(time.time())
