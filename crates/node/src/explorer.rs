@@ -153,6 +153,11 @@ impl Index {
     }
 }
 
+/// Whether a transaction belongs in an address's history: it sent it, was paid by it, or was handed a name by it.
+fn involves(tx: &Tx, addr: &Address) -> bool {
+    tx.body.from == *addr || matches!(&tx.body.action, TxAction::Transfer { to, .. } | TxAction::Name(NameAction::Transfer { to, .. }) if to == addr)
+}
+
 /// Brings the index up to date with the node's main chain. Returns true if it
 /// stopped early because there is more to do.
 fn update_index(client: &NodeClient, index: &Mutex<Index>) -> bool {
@@ -742,6 +747,12 @@ impl Explorer {
             }
             let Some(Some((block, hashes))) = blocks.get(&height) else { continue };
             let Some(tx) = block.txs.get(i as usize) else { continue };
+            // The index keeps entries of blocks that have since been replaced. What sits at such
+            // a place now is someone else's transaction, and a light wallet that is sent one
+            // believes nothing else in the answer.
+            if !involves(tx, &addr) {
+                continue;
+            }
             if tx.signature.is_empty() {
                 unproved += 1;
                 continue;
@@ -918,9 +929,7 @@ impl Explorer {
             }
             let Some(block) = blocks.get(&height) else { continue };
             let Some(tx) = block.txs.get(i as usize) else { continue };
-            let involved = tx.body.from == *addr
-                || matches!(&tx.body.action, TxAction::Transfer { to, .. } | TxAction::Name(NameAction::Transfer { to, .. }) if to == addr);
-            if involved {
+            if involves(tx, addr) {
                 found.push((height, block.header.timestamp, tx.clone()));
             }
         }

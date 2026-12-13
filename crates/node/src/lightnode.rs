@@ -21,6 +21,7 @@ use crate::rpc::{Handler, HttpRequest, Reply, format_coins, from_browser, serve_
 use eonproof_core::block::BlockHeader;
 use eonproof_core::codec::{Reader, from_hex};
 use eonproof_core::hash::Hash32;
+use eonproof_core::names::NameAction;
 use eonproof_core::params::ChainParams;
 use eonproof_core::sig::{AccountKey, Address};
 use eonproof_core::state::ProvenAccount;
@@ -431,7 +432,9 @@ impl Shared {
                 };
                 // A block newer than any held here: the source is a step ahead. Shown once its header arrives.
                 let Some(time) = inner.chain.header(height).map(|h| h.timestamp) else { continue };
-                let involved = tx.body.from == addr || matches!(&tx.body.action, TxAction::Transfer { to, .. } if *to == addr);
+                // The same test the full node's explorer makes: a name handed to an address is part of its history.
+                let involved = tx.body.from == addr
+                    || matches!(&tx.body.action, TxAction::Transfer { to, .. } | TxAction::Name(NameAction::Transfer { to, .. }) if *to == addr);
                 if !involved || inner.chain.contains_tx(height, &tx, &proof).is_err() {
                     honest = false;
                     break;
