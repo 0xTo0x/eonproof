@@ -3,8 +3,15 @@ import "server-only";
 /**
  * Who is asking, as far as this server can tell. Behind a proxy, the last
  * address in X-Forwarded-For is the one the proxy itself saw; earlier ones
- * are whatever the visitor chose to send. With no proxy every visitor counts
- * as the same one, which errs on the side of allowing less.
+ * are whatever the visitor chose to send.
+ *
+ * That holds only if the proxy writes the header: adds the address it saw to
+ * the end, or replaces the header with it. A proxy that passes the header on
+ * untouched, or no proxy at all, leaves the whole of it to the visitor, who
+ * can then be a new visitor on every request, to the limits here and to the
+ * faucet's once-per-visitor rule alike. Nothing in a request tells this
+ * server which case it is in, so it is the deployment that has to make it
+ * true (see "Deploying a public explorer" in the README).
  */
 export function visitorOf(headers: Headers): string {
   const forwarded = headers.get("x-forwarded-for") ?? "";
