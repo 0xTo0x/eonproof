@@ -311,14 +311,16 @@ mining on the testnet is concentrated in a few addresses.
 
 ### Reports from outside the project
 
-The first findings from someone outside the project, both from
-[0xTo0x](https://github.com/0xTo0x) in December 2026, each with its fix and
-a test:
+The first findings from someone outside the project, all from
+[0xTo0x](https://github.com/0xTo0x) in December 2026, each with its fix:
 
 | # | Severity | Finding | Resolution |
 |---|---|---|---|
 | 1 | Medium | A block on a branch too far behind to follow was refused only after its body had been hashed and executed and every signature in it checked. It was not stored and its sender was kept, so the same block could be sent again and again at that cost each time. | **Fixed** by the reporter (pull request 4): the comparison of work is made from the header, before the body is read. Test: `regression_low_work_deep_fork_blocks_are_not_stored`. |
 | 2 | Medium, in an example | `examples/exchange/withdraw.py` could pay a confirmed withdrawal a second time if it was run while a restarted node's explorer was still indexing: the explorer answered "not found" for a payment that had been mined. | **Fixed** by the reporter (pull request 3): until the index covers the whole chain the payment is reported as `unknown` and is not made again. Test: `examples/exchange/test_withdraw.py`. |
+| 3 | Medium | A light wallet threw away the whole history of an address once that address had been handed a name: the explorer listed the hand-over, and the light node took an entry of that kind for a lie. Anyone could do it to an address of their choosing for the price of a name. | **Fixed** by the reporter (pull request 6): the light node makes the explorer's own test, and the explorer filters entries its index kept from replaced blocks. Test: `a_wallet_with_only_headers_registers_a_name_and_believes_only_what_is_proved`. |
+| 4 | Medium | Discovery counted each connected outbound peer twice, so a node kept half the outbound connections it was set to keep: four of eight by default. | **Fixed** by the reporter (pull request 7). Test: `discovery_keeps_as_many_outbound_connections_as_it_is_set_to`. |
+| 5 | Medium | Two messages cut text at a byte count, which stops the program if the cut falls inside a character. In the miner the text came from the pool's reply, so a pool, or anyone on the path, could stop every miner pointed at it. | **Fixed** by the reporter (pull request 8): both take whole characters. |
 
 ### Open risks in the node, as assessed by that reviewer
 
