@@ -251,3 +251,41 @@ fn a_block_made_after_a_replacement_holds_the_new_one_and_is_accepted() {
     assert!(pool.is_empty());
     assert!(matches!(pool.add_at_tip(first, &chain), Err(MempoolError::Invalid(_))));
 }
+
+/// Two waiting payments to the same new address open its account once, as they
+/// would in a block, so the charge for opening it is asked of the first only.
+#[test]
+fn a_second_waiting_payment_to_a_new_address_does_not_pay_to_open_it_again() {
+    use eonproof_core::params::AccountCharge;
+    let charge = COIN / 100;
+    let mut s = setup(0);
+    s.p.account_charge = Some(AccountCharge { height: 0, amount: charge });
+    s.pool = Mempool::new(s.p.clone(), 8 << 20);
+    let (new, amount) = (addr(7), COIN);
+    let (first, second) = (s.pay(0, 0, new, amount), s.pay(1, 0, new, amount));
+    let (first, second) = (s.pay(0, s.floor(&first), new, amount), s.pay(1, s.floor(&second), new, amount));
+    // Exactly what a block holding both takes from the sender: two payments, two fees, one charge.
+    let needed = 2 * amount + first.body.fee + second.body.fee + charge;
+    let mut account = s.state.account(&s.a);
+    account.balance = needed;
+    s.state.set(s.a, account);
+
+    s.pool.add(first.clone(), &s.state).unwrap();
+    s.pool.add(second.clone(), &s.state).expect("the account is open after the first; the second pays no charge");
+    assert_eq!(s.pool.next_nonce(&s.a, &s.state), 2);
+    s.check_books();
+
+    // Raising the fee of the second is checked the same way: one unit short of a second charge is enough.
+    let mut account = s.state.account(&s.a);
+    account.balance = needed + 2 * second.body.fee;
+    s.state.set(s.a, account);
+    let mut pool = Mempool::new(s.p.clone(), 8 << 20);
+    pool.add(first, &s.state).unwrap();
+    pool.add(second.clone(), &s.state).unwrap();
+    let raised = s.pay(1, 3 * second.body.fee, new, amount);
+    pool.add(raised, &s.state).expect("a replacement of the second pays no charge either");
+
+    // A payment to another new address still pays its own.
+    let other = s.pay(2, s.floor(&second), addr(8), 1);
+    assert!(matches!(pool.add(other, &s.state), Err(MempoolError::Invalid(_))), "nothing is left for a second account");
+}

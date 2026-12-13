@@ -10,7 +10,7 @@ use crate::hash::Hash32;
 use crate::params::ChainParams;
 use crate::sig::Address;
 use crate::state::{Account, State, TxError, apply_tx, apply_verified_tx, min_fee, signing_key_digest};
-use crate::tx::Tx;
+use crate::tx::{Tx, TxAction};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -118,6 +118,25 @@ impl Mempool {
         Some(&self.txs[last].account_after)
     }
 
+    /// Gives `scratch` an account for every address that `from`'s waiting
+    /// transactions numbered below `before` (all of them, for `None`) pay.
+    ///
+    /// A waiting transaction is checked against the chain's state with only
+    /// its sender's account brought forward. But a payment to an address with
+    /// no account opens one, and pays the charge for it; a later payment from
+    /// the same sender to the same address pays no charge, in the pool as in
+    /// a block. Only whether the account exists matters here, not what it holds.
+    fn open_accounts_paid_by(&self, scratch: &mut State, from: &Address, before: Option<u64>) {
+        let Some(sender) = self.senders.get(from) else { return };
+        for (_, id) in sender.txs.iter().take_while(|(nonce, _)| before.is_none_or(|b| **nonce < b)) {
+            if let TxAction::Transfer { to, .. } = &self.txs[id].tx.body.action {
+                if scratch.get(to).is_none() {
+                    scratch.set(*to, Account::default());
+                }
+            }
+        }
+    }
+
     /// The nonce the next transaction from `addr` should use, counting pending ones.
     pub fn next_nonce(&self, addr: &Address, state: &State) -> u64 {
         match self.pending_account(addr) {
@@ -160,6 +179,7 @@ impl Mempool {
         if let Some(account) = self.pending_account(&from) {
             scratch.set(from, account.clone());
         }
+        self.open_accounts_paid_by(&mut scratch, &from, None);
         // Signatures are the costly part of the check, and a new block makes
         // the pool check everything it holds again. Whether a signature is
         // good depends only on the key it is held to, so one verified under
@@ -232,6 +252,7 @@ impl Mempool {
         if let Some((_, before)) = run.range(..nonce).next_back() {
             scratch.set(from, self.txs[before].account_after.clone());
         }
+        self.open_accounts_paid_by(&mut scratch, &from, Some(nonce));
         let key = signing_key_digest(&scratch, &tx);
         apply_tx(&mut scratch, &tx, &self.params, self.next_height).map_err(MempoolError::Invalid)?;
         let Some(verified_under) = key else { return Err(MempoolError::Invalid(TxError::MissingKey)) };
