@@ -10,6 +10,7 @@ the same ID at any time, after a crash or a timeout included: it reports
 where the payment stands and never pays twice.
 
   sent       it is waiting for a block
+  unsent     it is signed and recorded, but the node did not take it; ask again
   confirmed  it is in a block; the line says how deep
   expired    it can never go through any more; a new one was made in its place
   unknown    the node is still reading its chain and cannot say yet; ask again
@@ -41,6 +42,10 @@ def get(base, path):
 def run(*args):
     done = subprocess.run([EONPROOF, *args], capture_output=True, text=True)
     return done.returncode == 0, (done.stdout + done.stderr).strip()
+
+
+def last_line(out):
+    return out.splitlines()[-1] if out else "it gave no reason"
 
 
 def field(text, name):
@@ -127,7 +132,9 @@ def main():
         else:
             # Waiting, or never reached the node. Sending the same signed transaction again is harmless.
             ok, out = run("submit", "--file", tx_path, "--rpc", a.rpc)
-            return report("sent", record, "waiting for a block" if ok or seen else f"the node did not take it: {out.splitlines()[-1]}")
+            if ok or seen:
+                return report("sent", record, "waiting for a block")
+            return report("unsent", record, f"the node did not take it: {last_line(out)}; run this again")
 
     sender, status = sender_of(a.wallet, a.rpc)
     args = ["prepare", "--from", sender, "--to", a.to, "--amount", a.amount, "--out", tx_path, "--rpc", a.rpc]
@@ -157,7 +164,9 @@ def main():
     if a.stop_before_sending:
         return report("signed", record, "stopped before sending, as asked")
     ok, out = run("submit", "--file", tx_path, "--rpc", a.rpc)
-    report("sent", record, "waiting for a block" if ok else f"the node did not take it yet: {out.splitlines()[-1]}; run this again")
+    if ok:
+        return report("sent", record, "waiting for a block")
+    report("unsent", record, f"the node did not take it: {last_line(out)}; run this again")
 
 
 if __name__ == "__main__":

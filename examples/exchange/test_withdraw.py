@@ -34,6 +34,7 @@ class Node(BaseHTTPRequestHandler):
 
 work = tempfile.mkdtemp()
 calls = os.path.join(work, "calls")
+refuse = os.path.join(work, "refuse")  # while this file exists, the pretend program's `submit` fails
 # A stand-in for the `eonproof` program: it notes what it was asked and answers as the real one does.
 program = os.path.join(work, "eonproof")
 with open(program, "w") as f:
@@ -44,6 +45,9 @@ made = sum(1 for line in open({calls!r}) if line.startswith("prepare")) if __imp
 open({calls!r}, "a").write(" ".join(args) + "\\n")
 if args[0] == "address":
     print({ME!r})
+elif args[0] == "submit" and __import__("os").path.exists({refuse!r}):
+    print("error: the node refused it")
+    sys.exit(1)
 elif args[0] == "prepare":
     open(args[args.index("--out") + 1], "w").write("tx")
     print("id            " + "%064x" % (made + 1))
@@ -74,7 +78,12 @@ def prepared():
 
 
 first = "%064x" % 1
-assert ask() == ["sent"] and prepared() == 1, "the first run makes the payment and sends it"
+# The node does not take the payment. It is made and recorded, and it is not called sent.
+open(refuse, "w").close()
+assert ask() == ["unsent"] and prepared() == 1, "a payment the node did not take is not reported as sent"
+assert ask() == ["unsent"] and prepared() == 1, "asked again, the same payment is offered again, and still not called sent"
+os.remove(refuse)
+assert ask() == ["sent"] and prepared() == 1, "once the node takes it, it is sent, and it was made only once"
 node["txs"][first] = {"pending": True}
 assert ask() == ["sent"] and prepared() == 1, "asked again while it waits, it is not made again"
 

@@ -37,6 +37,10 @@ it never pays the same reference twice. A payment that did not get into a
 block before its last valid block is made again, safely, because the first
 can no longer be mined.
 
+If the node does not take a payment (it is not running, or it refuses it),
+the answer is `unsent`, with the node's reason. The payment is signed and
+recorded; running the same command again offers the same payment again.
+
 Just after the node starts, its explorer is still indexing the chain and
 cannot yet say whether an old payment was mined. Until it can, a payment
 past its last valid block is reported as `unknown` and is not made again.
