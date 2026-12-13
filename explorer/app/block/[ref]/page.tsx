@@ -5,6 +5,7 @@ import { TxTable } from "@/components/tx-table";
 import { AddressLink, Fact, Facts, PageTitle, Pager, WorkHash } from "@/components/ui";
 import { getBlock, getStatus } from "@/lib/api";
 import { TICKER, age, bytes, coins, full, group, rate, utc } from "@/lib/format";
+import { luckyAddress } from "@/lib/lucky";
 
 export const metadata: Metadata = { title: "Block" };
 
@@ -14,6 +15,7 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
   if (!block) notFound();
   const rates = block.transactions.flatMap((tx) => (tx.fee_per_byte === undefined ? [] : [tx.fee_per_byte])).sort((a, b) => a - b);
 
+  const lucky = luckyAddress(block);
   return (
     <>
       <PageTitle kind={block.height === 0 ? "Genesis block" : "Block"}>
@@ -78,6 +80,15 @@ export default async function BlockPage({ params }: PageProps<"/block/[ref]">) {
           <Fact label="Fees paid">
             {rates[0] === rates[rates.length - 1] ? `${rate(rates[0])} a byte` : `${rate(rates[0])} to ${rate(rates[rates.length - 1])} a byte`}
             <span className="text-slate"> · the minimum is {rate(status.min_fee_per_byte)}</span>
+          </Fact>
+        )}
+        {lucky && block.main_chain && (
+          <Fact label="Lucky address">
+            <AddressLink address={lucky.address} />
+            <span className="block text-sm text-slate">
+              Picked by this block&apos;s hash from the {lucky.among === 1 ? "one address" : `${group(lucky.among)} addresses`} that sent a
+              transaction in it. Nothing is paid; it is only a record.
+            </span>
           </Fact>
         )}
         {block.prev_hash && (
