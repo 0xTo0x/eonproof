@@ -99,6 +99,23 @@ fn nodes_find_each_other_from_one_seed_and_outlive_it() {
 }
 
 #[test]
+fn discovery_keeps_as_many_outbound_connections_as_it_is_set_to() {
+    let params = fast_params(606_003);
+    // Four nodes that listen and look for nobody, and one that is told where they all are.
+    let others: Vec<NodeHandle> = (0..4).map(|_| start(&params, &[], |config| config.discover = false)).collect();
+    let seeds: Vec<String> = others.iter().map(|n| n.p2p_addr.unwrap().to_string()).collect();
+    let node = start(&params, &seeds, |config| config.target_outbound = 4);
+
+    wait_for("four outbound connections", Duration::from_secs(60), || node.status().unwrap().outbound_peers == 4);
+    assert_eq!(peers(&node), 4);
+
+    node.stop();
+    for other in others {
+        other.stop();
+    }
+}
+
+#[test]
 fn a_public_node_refuses_private_addresses_and_a_quiet_node_shares_nothing() {
     let params = fast_params(606_002);
     let seed = start(&params, &[], |_| {});
