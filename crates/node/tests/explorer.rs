@@ -204,6 +204,15 @@ fn explorer_shows_blocks_transactions_and_addresses() {
     assert_eq!(listed["id"], entered.to_string());
     // A puzzle nobody has entered is an empty list, and a number written any other way is refused.
     assert_eq!(json("/api/hunt/3").1["entries"].as_array().map(Vec::len), Some(0));
+    // The list goes on from a place in the chain: after the entry's own place there is nothing more.
+    assert!(v["next"].is_null());
+    let place = format!("{},{}", listed["block_height"], listed["position"]);
+    let (status, after) = json(&format!("/api/hunt/2?after={place}"));
+    assert_eq!((status, after["entries"].as_array().map(Vec::len), after["more"].as_bool()), (200, Some(0), Some(false)));
+    assert_eq!(json("/api/hunt/2?after=0,0").1["entries"].as_array().map(Vec::len), Some(1));
+    for bad in ["/api/hunt/2?after=", "/api/hunt/2?after=5", "/api/hunt/2?after=x,1", "/api/hunt/2?after=1,-1"] {
+        assert_eq!(json(bad).0, 400, "{bad}");
+    }
     for bad in ["/api/hunt/0", "/api/hunt/02", "/api/hunt/1000", "/api/hunt/x"] {
         assert_eq!(json(bad).0, 400, "{bad}");
     }

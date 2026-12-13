@@ -61,8 +61,8 @@ const BLOCKS_PER_PAGE: u64 = 25;
 const ADDRESS_TXS_SHOWN: usize = 50;
 /// Most stamps of one document listed; the first is the one that matters.
 const STAMPS_SHOWN: usize = 20;
-/// Most entries to one puzzle listed, oldest first: the earliest are the ones that matter.
-const HUNT_ENTRIES_SHOWN: usize = 2000;
+/// Entries to one puzzle listed in one answer, oldest first. The rest follow a page at a time.
+const HUNT_ENTRIES_PER_PAGE: usize = 500;
 /// Blocks indexed per pass, so that a long catch-up never holds the index lock
 /// or monopolises the node for long.
 const INDEX_BATCH: u64 = 200;
@@ -304,7 +304,7 @@ impl Explorer {
             ["api", "tx", id] => self.api_tx(id),
             ["api", "mempool"] => self.api_mempool(),
             ["api", "stamp", fingerprint] => self.api_stamp(fingerprint),
-            ["api", "hunt", puzzle] => self.api_hunt(puzzle),
+            ["api", "hunt", puzzle] => self.api_hunt(puzzle, query),
             ["api", "address", addr] => self.api_address(addr),
             ["api", "name", name] => self.api_name(name),
             ["api", "search"] => self.api_search(query),
@@ -538,16 +538,27 @@ impl Explorer {
         Page::Json(json!({ "fingerprint": text, "stamps": stamps }))
     }
 
-    /// The confirmed entries to a puzzle, oldest first. They say who entered
-    /// and when, not whether they were right: that shows once the answer is known.
-    fn api_hunt(&self, text: &str) -> Page {
+    /// The confirmed entries to a puzzle, oldest first, a page at a time:
+    /// `?after=HEIGHT,POSITION` gives those that follow that place in the chain,
+    /// and an answer with more to come says where to go on from in `next`.
+    /// Entries say who entered and when, not whether they were right: that
+    /// shows once the answer is known.
+    fn api_hunt(&self, text: &str, query: &str) -> Page {
         let Some(puzzle) = text.parse::<u32>().ok().filter(|n| (1..=crate::hunt::MAX_PUZZLE).contains(n) && n.to_string() == text) else {
             return Page::BadRequest(format!("expected a puzzle number from 1 to {}", crate::hunt::MAX_PUZZLE));
         };
-        let (positions, total): (Vec<TxPos>, usize) = {
-            let Ok(index) = self.index.lock() else { return Page::Unavailable };
-            index.by_hunt.get(&puzzle).map(|list| (list.iter().take(HUNT_ENTRIES_SHOWN).copied().collect(), list.len())).unwrap_or_default()
+        let after = match query_value(query, "after") {
+            None => None,
+            Some(place) => match place.split_once(',').and_then(|(h, i)| Some((h.parse::<u64>().ok()?, i.parse::<u32>().ok()?))) {
+                Some(place) => Some(place),
+                None => return Page::BadRequest("expected after=HEIGHT,POSITION".into()),
+            },
         };
+        let (positions, more) = {
+            let Ok(index) = self.index.lock() else { return Page::Unavailable };
+            hunt_page(index.by_hunt.get(&puzzle).map(Vec::as_slice).unwrap_or(&[]), after, HUNT_ENTRIES_PER_PAGE)
+        };
+        let next = positions.last().filter(|_| more).map(|(height, i)| format!("{height},{i}"));
         let mut entries = Vec::new();
         // Entries in one block are read from one copy of it.
         let mut held: Option<(u64, Option<Block>)> = None;
@@ -573,7 +584,7 @@ impl Explorer {
                 "timestamp": block.header.timestamp,
             }));
         }
-        Page::Json(json!({ "puzzle": puzzle, "entries": entries, "more": total > HUNT_ENTRIES_SHOWN }))
+        Page::Json(json!({ "puzzle": puzzle, "entries": entries, "more": more, "next": next }))
     }
 
     fn api_tx(&self, id: &str) -> Page {
@@ -1456,6 +1467,21 @@ fn esc(text: &str) -> String {
 
 /// The raw value of one query-string parameter. Values are not percent-decoded:
 /// everything the explorer accepts is plain letters and digits.
+/// The places of a puzzle's entries that follow `after`, in the chain's order and each once, at
+/// most `most` of them, and whether there are more.
+///
+/// The index only ever adds to its lists. After a reorganisation a list holds the places of the
+/// replaced block beside those of the block that replaced it, so a place can be there twice, and
+/// a lower position after a higher one. The order is what a hunt is decided by, so it is put right here.
+fn hunt_page(list: &[TxPos], after: Option<TxPos>, most: usize) -> (Vec<TxPos>, bool) {
+    let mut places: Vec<TxPos> = list.iter().copied().filter(|place| after.is_none_or(|a| *place > a)).collect();
+    places.sort_unstable();
+    places.dedup();
+    let more = places.len() > most;
+    places.truncate(most);
+    (places, more)
+}
+
 fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     query.split('&').find_map(|pair| {
         let (key, value) = pair.split_once('=')?;
@@ -1513,6 +1539,19 @@ pub fn utc(timestamp: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_puzzles_entries_are_paged_in_the_chains_order_and_each_once() {
+        // A block at height 5 held an entry at position 1. The block that replaced it holds
+        // entries at positions 0 and 1, and the index added both to what it had.
+        let list: Vec<TxPos> = vec![(3, 0), (5, 1), (5, 0), (5, 1), (6, 2)];
+        assert_eq!(hunt_page(&list, None, 10), (vec![(3, 0), (5, 0), (5, 1), (6, 2)], false));
+        // A page at a time, going on from the last place of the page before.
+        assert_eq!(hunt_page(&list, None, 2), (vec![(3, 0), (5, 0)], true));
+        assert_eq!(hunt_page(&list, Some((5, 0)), 2), (vec![(5, 1), (6, 2)], false));
+        assert_eq!(hunt_page(&list, Some((6, 2)), 2), (vec![], false));
+        assert_eq!(hunt_page(&[], None, 2), (vec![], false));
+    }
 
     #[test]
     fn the_hash_rate_is_measured_from_the_blocks_found_not_read_off_the_difficulty() {
