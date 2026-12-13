@@ -321,6 +321,14 @@ The first findings from someone outside the project, all from
 | 3 | Medium | A light wallet threw away the whole history of an address once that address had been handed a name: the explorer listed the hand-over, and the light node took an entry of that kind for a lie. Anyone could do it to an address of their choosing for the price of a name. | **Fixed** by the reporter (pull request 6): the light node makes the explorer's own test, and the explorer filters entries its index kept from replaced blocks. Test: `a_wallet_with_only_headers_registers_a_name_and_believes_only_what_is_proved`. |
 | 4 | Medium | Discovery counted each connected outbound peer twice, so a node kept half the outbound connections it was set to keep: four of eight by default. | **Fixed** by the reporter (pull request 7). Test: `discovery_keeps_as_many_outbound_connections_as_it_is_set_to`. |
 | 5 | Medium | Two messages cut text at a byte count, which stops the program if the cut falls inside a character. In the miner the text came from the pool's reply, so a pool, or anyone on the path, could stop every miner pointed at it. | **Fixed** by the reporter (pull request 8): both take whole characters. |
+| 6 | Low | The pool of waiting transactions asked a sender for the account-opening charge twice when two of their waiting payments went to the same new address, where a block asks once, and could refuse the second for want of funds. It never admitted what a block would refuse. | **Fixed** by the reporter (pull request 14). Test: `a_second_waiting_payment_to_a_new_address_does_not_pay_to_open_it_again`. |
+| 7 | Medium | The rule of one outbound peer per network did not count connections still being made, so an operator with several addresses in one network who answered handshakes slowly could take several of a node's outbound connections. | **Fixed** by the reporter (pull request 15): an attempt under way holds its network. Test: `an_address_in_a_network_already_in_use_is_not_picked`. |
+
+The same reporter followed these with hardening that was asked for in
+review: a check of the account's nonce and an honest `unsent` state in the
+exchange example (pull requests 10 and 13), a pool's answer refused unless
+it names a block by its hash (11), and a memory of blocks just refused as
+too far behind (12).
 
 ### Open risks in the node, as assessed by that reviewer
 
