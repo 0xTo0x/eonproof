@@ -383,6 +383,63 @@ fn invalid_blocks_are_rejected_and_never_relayed() {
     victim.stop();
 }
 
+/// A block on a branch too far behind the tip is refused without being stored,
+/// and its sender is kept, so the same block can arrive any number of times.
+/// The node remembers such a block until its tip moves; every copy must get
+/// the answer the first one got, and the memory must not get in the way of
+/// the blocks that follow.
+#[test]
+fn a_block_too_far_behind_is_refused_every_time_it_is_sent_and_its_sender_is_kept() {
+    let params = fast_params();
+    let victim = start(&params, |_| {});
+    let addr = victim.p2p_addr.unwrap();
+    let g = victim.status().unwrap().genesis;
+
+    let (mut chain, blocks) = mine_chain(&params, Address([0x99; 32]), 20);
+    let (mut rx, mut tx_w, _s) = connect_peer(addr, &g);
+    wait_for("peer connected", Duration::from_secs(5), || victim.status().unwrap().peers == 1);
+    for block in &blocks {
+        send(&mut tx_w, &Message::NewBlock { block: block.clone() });
+    }
+    wait_for("victim at height 20", Duration::from_secs(20), || victim.status().unwrap().height == 20);
+
+    // Another block on the genesis block: nineteen blocks of work behind.
+    let (_c, stale) = mine_chain(&params, Address([0x77; 32]), 1);
+    let stale = stale[0].clone();
+    assert_ne!(stale.hash(), blocks[0].hash());
+
+    let (mb, mt) = (params.max_block_bytes as usize, params.max_tx_bytes as usize);
+    let refused_again = |tx_w: &mut SecureWriter<TcpStream>, rx: &mut SecureReader<TcpStream>, height: u64| {
+        for _ in 0..5 {
+            send(tx_w, &Message::NewBlock { block: stale.clone() });
+        }
+        // The answer to a ping sent after them shows they have all been handled.
+        send(tx_w, &Message::Ping);
+        while !matches!(recv(rx, mb, mt), Message::Pong) {}
+        let status = victim.status().unwrap();
+        assert_eq!(status.peers, 1, "the sender of a block that is too far behind is kept");
+        assert_eq!(status.height, height);
+        assert!(victim.block(BlockRef::Hash(stale.hash())).unwrap().is_none(), "the refused block was stored");
+    };
+    refused_again(&mut tx_w, &mut rx, 20);
+
+    // The same peer's next block on the tip is taken as usual.
+    let now = unix_now();
+    let mut next = build_template(&chain, &Mempool::new(params.clone(), 1 << 20), Address([0x99; 32]), now);
+    assert!(next.header.grind(u64::MAX));
+    chain.add_block(&next, now).unwrap();
+    send(&mut tx_w, &Message::NewBlock { block: next.clone() });
+    wait_for("victim at height 21", Duration::from_secs(10), || victim.status().unwrap().height == 21);
+    assert_eq!(victim.status().unwrap().tip, next.hash());
+
+    // And against the new tip the old block is refused again.
+    refused_again(&mut tx_w, &mut rx, 21);
+
+    status_is_prompt(&victim);
+    honest_node_can_sync(&params, &victim);
+    victim.stop();
+}
+
 // =====================================================================
 // 4. Chain-selection attacks
 // =====================================================================
