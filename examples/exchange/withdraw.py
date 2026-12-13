@@ -13,6 +13,7 @@ where the payment stands and never pays twice.
   confirmed  it is in a block; the line says how deep
   expired    it can never go through any more; a new one was made in its place
   unknown    the node is still reading its chain and cannot say yet; ask again
+  stuck      its number was used and the explorer does not show it; needs a person
 
 That last case is what `valid_until` is for: a payment names the last block
 it may be in (--valid-for blocks from now, 720 is about a day), and once the
@@ -45,6 +46,18 @@ def run(*args):
 def field(text, name):
     found = re.search(rf"^{name}\s+([0-9A-Za-z]+)", text, re.M)
     return found.group(1) if found else None
+
+
+def sender_of(wallet, rpc):
+    """The wallet's address as this network writes it, and the node's status."""
+    lines = [l.strip() for l in run("address", "--wallet", wallet)[1].splitlines()]
+    sender = next((l for l in lines if re.fullmatch(r"t?ep[0-9a-f]{72}", l)), None)
+    if not sender:
+        sys.exit("could not read the wallet's address")
+    status = get(f"http://{rpc}", "/status")
+    if status.get("address_prefix") == "tep" and sender.startswith("ep"):
+        sender = "t" + sender
+    return sender, status
 
 
 def save(path, record):
@@ -98,6 +111,14 @@ def main():
             # the payment again could pay it twice.
             return report("unknown", record, f"the explorer has indexed {indexed} of {height + 1} blocks and cannot yet say whether this was mined; run this again")
         if not seen and record["valid_until"] is not None and height > record["valid_until"]:
+            # A second look, as the integration guide asks, before anything is paid again. The
+            # account's count of confirmed transactions says whether this payment's number has
+            # been used. If it has, and the explorer does not show this payment, then either
+            # another payment took the number or the explorer is wrong. This program cannot
+            # tell which, and only one of the two makes paying again safe.
+            account = get(f"http://{a.rpc}", f"/account/{record.get('from') or sender_of(a.wallet, a.rpc)[0]}")
+            if account and int(account["nonce"]) > record["nonce"]:
+                return report("stuck", record, f"the account has already used number {record['nonce']}, and the explorer does not show this payment; it is not made again. Find which transaction used that number before doing anything")
             # Past its last block and in none: it can never be mined. Keep the old record and make a new payment.
             stamp = int(time.time())
             os.replace(record_path, os.path.join(a.dir, f"{a.ref}.expired-{stamp}.json"))
@@ -108,13 +129,7 @@ def main():
             ok, out = run("submit", "--file", tx_path, "--rpc", a.rpc)
             return report("sent", record, "waiting for a block" if ok or seen else f"the node did not take it: {out.splitlines()[-1]}")
 
-    lines = [l.strip() for l in run("address", "--wallet", a.wallet)[1].splitlines()]
-    sender = next((l for l in lines if re.fullmatch(r"t?ep[0-9a-f]{72}", l)), None)
-    if not sender:
-        sys.exit("could not read the wallet's address")
-    status = get(f"http://{a.rpc}", "/status")
-    if status.get("address_prefix") == "tep" and sender.startswith("ep"):
-        sender = "t" + sender
+    sender, status = sender_of(a.wallet, a.rpc)
     args = ["prepare", "--from", sender, "--to", a.to, "--amount", a.amount, "--out", tx_path, "--rpc", a.rpc]
     if a.memo:
         args += ["--memo", a.memo]
@@ -129,7 +144,7 @@ def main():
     if not ok:
         sys.exit(f"could not prepare the payment: {out.splitlines()[-1]}")
     last = field(out, "valid until  block")
-    record = {"ref": a.ref, "to": a.to, "amount": a.amount, "memo": a.memo, "id": field(out, "id"),
+    record = {"ref": a.ref, "from": sender, "to": a.to, "amount": a.amount, "memo": a.memo, "id": field(out, "id"),
               "nonce": int(field(out, "number")), "valid_until": int(last) if last else None, "made": int(time.time())}
     if not record["id"]:
         sys.exit("this eonproof program is too old to say a payment's id before sending it")

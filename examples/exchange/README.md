@@ -41,6 +41,11 @@ Just after the node starts, its explorer is still indexing the chain and
 cannot yet say whether an old payment was mined. Until it can, a payment
 past its last valid block is reported as `unknown` and is not made again.
 
+Before a payment is made again the account is looked at as well. If it has
+already used the payment's number and the explorer does not show the
+payment, the answer is `stuck` and nothing is sent: a person has to find
+which transaction used that number.
+
 For larger balances keep the key off this machine and use `prepare`, `sign`
 and `submit` by hand, or a shared account; see the integration guide.
 
