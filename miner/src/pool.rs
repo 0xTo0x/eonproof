@@ -97,7 +97,18 @@ impl Node for Pool {
 
     fn share(&self, header: &BlockHeader) -> Result<Option<String>, String> {
         let reply = self.ask("POST", "/share", &to_hex(&header.encode()))?;
-        Ok(reply["block"].as_str().map(str::to_string))
+        block_in(&reply)
+    }
+}
+
+/// The hash of the block a share turned out to be, from the pool's answer to it.
+/// It is text from the network, and it is shown to the person mining: anything
+/// but the 64 hex digits of a hash is refused here, not passed on.
+fn block_in(reply: &serde_json::Value) -> Result<Option<String>, String> {
+    match reply["block"].as_str() {
+        None => Ok(None),
+        Some(hash) if hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()) => Ok(Some(hash.to_string())),
+        Some(_) => Err("the pool named a block by something that is not a block's hash".into()),
     }
 }
 
@@ -185,6 +196,18 @@ mod tests {
         assert_eq!(*wrong.lock().unwrap(), Vec::<String>::new());
         // A share is not a block.
         assert_eq!(counters.found.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_block_is_named_by_its_hash_or_the_answer_is_refused() {
+        let reply = |block: &str| serde_json::from_str::<serde_json::Value>(&format!(r#"{{"accepted":true,"block":{block}}}"#)).unwrap();
+        assert_eq!(block_in(&reply("null")), Ok(None));
+        let hash = "0123456789abcdef".repeat(4);
+        assert_eq!(block_in(&reply(&format!("\"{hash}\""))), Ok(Some(hash.clone())));
+        // Too short, too long, not hex, and fifteen letters followed by one that is two bytes long.
+        for bad in [&hash[..63], &format!("{hash}0"), &format!("{}g", &hash[..63]), "aaaaaaaaaaaaaaaé", ""] {
+            assert!(block_in(&reply(&format!("\"{bad}\""))).is_err(), "{bad}");
+        }
     }
 
     #[test]
