@@ -61,6 +61,8 @@ const BLOCKS_PER_PAGE: u64 = 25;
 const ADDRESS_TXS_SHOWN: usize = 50;
 /// Most stamps of one document listed; the first is the one that matters.
 const STAMPS_SHOWN: usize = 20;
+/// Most entries to one puzzle listed, oldest first: the earliest are the ones that matter.
+const HUNT_ENTRIES_SHOWN: usize = 2000;
 /// Blocks indexed per pass, so that a long catch-up never holds the index lock
 /// or monopolises the node for long.
 const INDEX_BATCH: u64 = 200;
@@ -113,6 +115,8 @@ struct Index {
     by_address: HashMap<Address, Vec<TxPos>>,
     /// Payments that stamp a document (see `stamp`), by its fingerprint, oldest first.
     by_stamp: HashMap<[u8; 32], Vec<TxPos>>,
+    /// Payments that enter a puzzle (see `hunt`), by the puzzle's number, oldest first.
+    by_hunt: HashMap<u32, Vec<TxPos>>,
 }
 
 impl Index {
@@ -136,6 +140,12 @@ impl Index {
                 note(*to);
                 if let Some(fingerprint) = crate::stamp::fingerprint_in(memo) {
                     let list = self.by_stamp.entry(fingerprint).or_default();
+                    if list.last() != Some(&pos) {
+                        list.push(pos);
+                    }
+                }
+                if let Some((puzzle, _)) = crate::hunt::entry_in(memo) {
+                    let list = self.by_hunt.entry(puzzle).or_default();
                     if list.last() != Some(&pos) {
                         list.push(pos);
                     }
@@ -289,6 +299,7 @@ impl Explorer {
             ["api", "tx", id] => self.api_tx(id),
             ["api", "mempool"] => self.api_mempool(),
             ["api", "stamp", fingerprint] => self.api_stamp(fingerprint),
+            ["api", "hunt", puzzle] => self.api_hunt(puzzle),
             ["api", "address", addr] => self.api_address(addr),
             ["api", "name", name] => self.api_name(name),
             ["api", "search"] => self.api_search(query),
@@ -520,6 +531,44 @@ impl Explorer {
             return Page::NotFound("no confirmed payment stamps a document with this fingerprint".into());
         }
         Page::Json(json!({ "fingerprint": text, "stamps": stamps }))
+    }
+
+    /// The confirmed entries to a puzzle, oldest first. They say who entered
+    /// and when, not whether they were right: that shows once the answer is known.
+    fn api_hunt(&self, text: &str) -> Page {
+        let Some(puzzle) = text.parse::<u32>().ok().filter(|n| (1..=crate::hunt::MAX_PUZZLE).contains(n) && n.to_string() == text) else {
+            return Page::BadRequest(format!("expected a puzzle number from 1 to {}", crate::hunt::MAX_PUZZLE));
+        };
+        let (positions, total): (Vec<TxPos>, usize) = {
+            let Ok(index) = self.index.lock() else { return Page::Unavailable };
+            index.by_hunt.get(&puzzle).map(|list| (list.iter().take(HUNT_ENTRIES_SHOWN).copied().collect(), list.len())).unwrap_or_default()
+        };
+        let mut entries = Vec::new();
+        // Entries in one block are read from one copy of it.
+        let mut held: Option<(u64, Option<Block>)> = None;
+        for (height, i) in positions {
+            if held.as_ref().map(|(at, _)| *at) != Some(height) {
+                let Ok(block) = self.client.block(BlockRef::Height(height)) else { return Page::Unavailable };
+                held = Some((height, block));
+            }
+            let Some(block) = held.as_ref().and_then(|(_, block)| block.as_ref()) else { continue };
+            // A position left behind by a reorganisation no longer holds this entry.
+            let Some(tx) = block.txs.get(i as usize) else { continue };
+            let TxAction::Transfer { memo, .. } = &tx.body.action else { continue };
+            let Some((number, fingerprint)) = crate::hunt::entry_in(memo) else { continue };
+            if number != puzzle {
+                continue;
+            }
+            entries.push(json!({
+                "id": tx.id().to_hex(),
+                "by": tx.body.from.to_string(),
+                "fingerprint": eonproof_core::codec::to_hex(&fingerprint),
+                "block_height": height,
+                "position": i,
+                "timestamp": block.header.timestamp,
+            }));
+        }
+        Page::Json(json!({ "puzzle": puzzle, "entries": entries, "more": total > HUNT_ENTRIES_SHOWN }))
     }
 
     fn api_tx(&self, id: &str) -> Page {
