@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ME = "ep" + "11" * 36
 TO = "ep" + "22" * 36
-node = {"height": 10, "indexed_blocks": 11, "txs": {}}
+node = {"height": 10, "indexed_blocks": 11, "nonce": 7, "txs": {}}
 
 
 class Node(BaseHTTPRequestHandler):
@@ -21,7 +21,7 @@ class Node(BaseHTTPRequestHandler):
         if self.path in ("/status", "/api/status"):
             found = {"height": node["height"], "indexed_blocks": node["indexed_blocks"], "expiry_height": 1, "address_prefix": "ep"}
         elif self.path.startswith("/account/"):
-            found = {"nonce": 7, "next_nonce": 7, "key_known": True}
+            found = {"nonce": node["nonce"], "next_nonce": node["nonce"], "key_known": True}
         else:
             found = node["txs"].get(self.path.rsplit("/", 1)[1])
         self.send_response(200 if found else 404)
@@ -99,6 +99,15 @@ del node["txs"][first]
 assert ask() == ["expired", "sent"] and prepared() == 2, "a payment that truly expired is made again"
 node["txs"]["%064x" % 2] = {"pending": True}
 assert ask() == ["sent"] and prepared() == 2
+
+# The second payment passes its last block too, and the explorer does not show it. But the account
+# has used its number, 7: this payment or another was mined with it. It is not made a third time.
+del node["txs"]["%064x" % 2]
+node["nonce"] = 8
+assert ask() == ["stuck"] and prepared() == 2, "a payment whose number is used is never made again"
+# With the number still unused, the same payment would have been made again.
+node["nonce"] = 7
+assert ask() == ["expired", "sent"] and prepared() == 3
 
 server.shutdown()
 print("ok")
