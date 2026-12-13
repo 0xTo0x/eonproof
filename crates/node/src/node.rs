@@ -3,7 +3,7 @@
 //! requests. Because a single thread owns all consensus state, there are no
 //! locks around it and no ordering races between blocks and transactions.
 
-use crate::addrbook::{AddrBook, NetGroup, net_group};
+use crate::addrbook::{AddrBook, NetGroup, net_group, net_groups};
 use crate::protocol::{MAX_BLOCKS_BYTES, MAX_BLOCKS_PER_MESSAGE, MAX_HEADERS_PER_MESSAGE, MAX_PEERS_PER_MESSAGE, Message};
 use crate::store::{BlockStore, Keep, Stored};
 use crate::transport::{self, Role, SecureReader};
@@ -1648,10 +1648,13 @@ impl Node {
             self.last_discovery_dial = Instant::now();
             // On a public network, at most one outbound peer per network, so that
             // one operator cannot become all of this node's view of the chain.
+            // An attempt still under way holds its network too: a peer that is slow
+            // to finish the handshake must not be joined by others from beside it
+            // while it keeps this node waiting.
             let taken: HashSet<NetGroup> = if self.config.allow_private_peers {
                 HashSet::new()
             } else {
-                self.peers.values().filter(|p| p.outbound).map(|p| net_group(p.addr.ip())).collect()
+                net_groups(self.peers.values().filter(|p| p.outbound).map(|p| &p.addr).chain(self.dialing.iter()))
             };
             let choice = self.book.pick(|addr| {
                 // A peer that connected to us and named its listening port is dialled

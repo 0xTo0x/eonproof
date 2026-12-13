@@ -16,7 +16,7 @@
 //! - Addresses that keep failing back off and are eventually forgotten.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -51,6 +51,11 @@ pub fn net_group(ip: IpAddr) -> NetGroup {
             NetGroup::V6([o[0], o[1], o[2], o[3]])
         }
     }
+}
+
+/// The networks of a set of addresses.
+pub fn net_groups<'a>(addrs: impl IntoIterator<Item = &'a SocketAddr>) -> HashSet<NetGroup> {
+    addrs.into_iter().map(|addr| net_group(addr.ip())).collect()
 }
 
 /// True for addresses that can be reached across the public internet.
@@ -440,6 +445,21 @@ mod tests {
         assert!(book.contains(&good));
         book.mark_failure(&good);
         assert!(!book.contains(&good));
+    }
+
+    #[test]
+    fn an_address_in_a_network_already_in_use_is_not_picked() {
+        let mut book = AddrBook::new(false);
+        let (dialled, beside, same_host, elsewhere) = (addr("1.2.3.4:8644"), addr("1.2.9.9:8644"), addr("1.2.3.4:9000"), addr("5.6.7.8:8644"));
+        for a in [beside, same_host, elsewhere] {
+            book.add_seed(a);
+        }
+        // One attempt is under way. Its network is in use, whatever the port and whichever host in it.
+        let taken = net_groups([&dialled]);
+        for _ in 0..50 {
+            assert_eq!(book.pick(|a| taken.contains(&net_group(a.ip()))), Some(elsewhere));
+        }
+        assert_eq!(net_groups([&dialled, &beside, &same_host, &elsewhere]).len(), 2);
     }
 
     #[test]
