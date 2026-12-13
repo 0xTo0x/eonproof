@@ -109,6 +109,18 @@ fn regression_low_work_deep_fork_blocks_are_not_stored() {
     assert_eq!(node.add_block(&x, now), Err(BlockError::InsufficientWork));
     assert!(!node.contains(&x.hash()));
 
+    // It is refused on its header, before its body is looked at: the same
+    // block with a body that does not match its header gets the same answer,
+    // not the one a block whose transactions had been hashed would get.
+    let mut bad_body = x.clone();
+    bad_body.header.tx_root = tagged("audit-not-the-root", &[]);
+    assert!(bad_body.header.grind(u64::MAX));
+    assert_eq!(node.add_block(&bad_body, now), Err(BlockError::InsufficientWork));
+    let mut bad_state = x.clone();
+    bad_state.header.state_root = tagged("audit-not-the-state", &[]);
+    assert!(bad_state.header.grind(u64::MAX));
+    assert_eq!(node.add_block(&bad_state, now), Err(BlockError::InsufficientWork));
+
     // Its cheap children have nothing to attach to.
     for i in 0..20u32 {
         let mut y = build_template(&atk, &pool, addr(1000 + i), now);
