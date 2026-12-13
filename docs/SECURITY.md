@@ -309,6 +309,17 @@ It also noted, rightly, that the history is short and the work of one
 account, that releases are not signed, that there is no bounty, and that
 mining on the testnet is concentrated in a few addresses.
 
+### Reports from outside the project
+
+The first findings from someone outside the project, both from
+[0xTo0x](https://github.com/0xTo0x) in December 2026, each with its fix and
+a test:
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 1 | Medium | A block on a branch too far behind to follow was refused only after its body had been hashed and executed and every signature in it checked. It was not stored and its sender was kept, so the same block could be sent again and again at that cost each time. | **Fixed** by the reporter (pull request 4): the comparison of work is made from the header, before the body is read. Test: `regression_low_work_deep_fork_blocks_are_not_stored`. |
+| 2 | Medium, in an example | `examples/exchange/withdraw.py` could pay a confirmed withdrawal a second time if it was run while a restarted node's explorer was still indexing: the explorer answered "not found" for a payment that had been mined. | **Fixed** by the reporter (pull request 3): until the index covers the whole chain the payment is reported as `unknown` and is not made again. Test: `examples/exchange/test_withdraw.py`. |
+
 ### Open risks in the node, as assessed by that reviewer
 
 In order of severity:
