@@ -192,7 +192,7 @@ fn run_miner(gpu: &dyn Device, node: &dyn Node) -> Result<(), String> {
         let outcome = eonproof_miner::mine(gpu, node, &AtomicBool::new(false), &counters, &mut |event| match event {
             Event::Mining { height, difficulty } => eprintln!("mining   block {height} at difficulty {difficulty}"),
             Event::Share { .. } => {}
-            Event::Found { height, hash } => eprintln!("FOUND    block {height} ({}); {} so far", &hash[..16.min(hash.len())], counters.found.load(Ordering::SeqCst)),
+            Event::Found { height, hash } => eprintln!("FOUND    block {height} ({}); {} so far", hash.chars().take(16).collect::<String>(), counters.found.load(Ordering::SeqCst)),
             Event::NotAccepted(why) => eprintln!("not accepted: {why}"),
             Event::Waiting(why) => eprintln!("waiting  {why}"),
             Event::WrongAnswer => eprintln!("warning  the miner reported an answer that does not hold; ignoring it"),

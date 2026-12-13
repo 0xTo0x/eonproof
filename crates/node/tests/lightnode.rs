@@ -321,6 +321,16 @@ fn a_wallet_with_only_headers_registers_a_name_and_believes_only_what_is_proved(
     source.alter_proofs.store(true, Ordering::SeqCst);
     assert!(client::call(rpc, "GET", "/name/glibx", "").is_err());
     assert!(names(alice.address).is_empty());
+    source.alter_proofs.store(false, Ordering::SeqCst);
+
+    // Alice hands the name to Bob. It is part of Bob's history, as the full node's explorer shows it,
+    // and Bob's wallet must take the proved transaction for his own.
+    let given = send(NameAction::Transfer { name: "glibx".into(), to: bob });
+    wait_for("the name to be Bob's", || client::call(rpc, "GET", "/name/glibx", "").is_ok_and(|n| n["owner"].as_str() == Some(bob.to_string().as_str())));
+    let rows = |who: Address| client::call(rpc, "GET", &format!("/api/address/{who}"), "").map(|h| h["transactions"].as_array().unwrap().clone());
+    wait_for("Bob's history to show it", || rows(bob).is_ok_and(|r| r.len() == 1));
+    assert_eq!(rows(bob).unwrap()[0]["id"].as_str(), Some(given.as_str()));
+    assert_eq!(rows(alice.address).unwrap().len(), 3);
 
     light.stop();
     stop.store(true, Ordering::SeqCst);

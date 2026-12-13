@@ -828,7 +828,7 @@ fn memo_arg(args: &Args) -> Result<Vec<u8>, String> {
 fn signer_arg(text: &str) -> Result<PublicKey, String> {
     let path = PathBuf::from(text);
     if !path.is_file() {
-        return offline::parse_public_key(text).map_err(|e| format!("'{}': {e}", &text[..text.len().min(40)]));
+        return offline::parse_public_key(text).map_err(|e| format!("'{}': {e}", text.chars().take(40).collect::<String>()));
     }
     let content = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {text}: {e}"))?;
     match offline::parse_public_key(&content) {

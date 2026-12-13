@@ -1640,7 +1640,11 @@ impl Node {
         let outbound = self.peers.values().filter(|p| p.outbound).count();
         // With no peers at all, look harder.
         let interval = if self.peers.is_empty() { DISCOVERY_DIAL_INTERVAL / 4 } else { DISCOVERY_DIAL_INTERVAL };
-        if outbound + self.dialing.len() < self.config.target_outbound && self.last_discovery_dial.elapsed() >= interval {
+        // `dialing` keeps an address for as long as its connection lasts, so a connected
+        // outbound peer is in it too. Only the attempts still under way are added here, or
+        // every outbound peer would count twice and discovery would stop at half the target.
+        let under_way = self.dialing.iter().filter(|addr| !self.peers.values().any(|p| p.outbound && p.addr == **addr)).count();
+        if outbound + under_way < self.config.target_outbound && self.last_discovery_dial.elapsed() >= interval {
             self.last_discovery_dial = Instant::now();
             // On a public network, at most one outbound peer per network, so that
             // one operator cannot become all of this node's view of the chain.

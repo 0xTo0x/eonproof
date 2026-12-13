@@ -467,18 +467,10 @@ impl Chain {
             return Err(BlockError::ForkTooDeep);
         }
 
-        if size > self.params.max_block_bytes as usize {
-            return Err(BlockError::TooLarge);
-        }
-        if tx_root() != header.tx_root {
-            return Err(BlockError::BadTxRoot);
-        }
-        let matured = self.matured_miner(&header.prev_hash, header.height)?;
-        let state = execute(&self.params, parent_state, matured.as_ref())?;
-        if state.root_hash() != header.state_root {
-            return Err(BlockError::BadStateRoot);
-        }
-
+        // Whether the branch is worth following is settled from the header
+        // alone, before the block's body is hashed and executed and its
+        // signatures checked. A block that is refused here is not stored, so
+        // it can be sent again and again; it must not cost that work each time.
         let total_work = parent.total_work.saturating_add(u128::from(header.difficulty));
         let becomes_tip = total_work > self.total_work();
 
@@ -510,6 +502,18 @@ impl Chain {
             if total_work < reference_work {
                 return Err(BlockError::InsufficientWork);
             }
+        }
+
+        if size > self.params.max_block_bytes as usize {
+            return Err(BlockError::TooLarge);
+        }
+        if tx_root() != header.tx_root {
+            return Err(BlockError::BadTxRoot);
+        }
+        let matured = self.matured_miner(&header.prev_hash, header.height)?;
+        let state = execute(&self.params, parent_state, matured.as_ref())?;
+        if state.root_hash() != header.state_root {
+            return Err(BlockError::BadStateRoot);
         }
 
         self.entries.insert(hash, Entry { header: header.clone(), total_work, state: Some(state) });
