@@ -190,6 +190,24 @@ fn explorer_shows_blocks_transactions_and_addresses() {
     let mined: f64 = supply["issued_coins"].as_str().unwrap().parse().unwrap();
     assert!(mined >= 100.0 + 50.0, "the allocation and at least one reward: {mined}");
 
+    // A puzzle hunt: an entry is a payment to oneself whose memo fingerprints the answer with the sender's address.
+    let entry = eonproof::hunt::fingerprint(2, "nonce", &alice_addr);
+    let memo = eonproof::hunt::memo_for(2, &entry).into_bytes();
+    let tx = Tx::transfer_with_memo(params.chain_id, &alice, alice_addr, 1, 10_000, alice_addr, 1, memo, false).unwrap();
+    let entered = node.submit_tx(tx).unwrap();
+    wait_for("the explorer to index the entry", || get(addr, &format!("/tx/{entered}")).0 == 200);
+    let (status, v) = json("/api/hunt/2");
+    assert_eq!((status, v["entries"].as_array().map(Vec::len), v["more"].as_bool()), (200, Some(1), Some(false)));
+    let listed = &v["entries"][0];
+    assert_eq!(listed["by"], alice_addr.to_string());
+    assert_eq!(listed["fingerprint"], eonproof_core::codec::to_hex(&entry));
+    assert_eq!(listed["id"], entered.to_string());
+    // A puzzle nobody has entered is an empty list, and a number written any other way is refused.
+    assert_eq!(json("/api/hunt/3").1["entries"].as_array().map(Vec::len), Some(0));
+    for bad in ["/api/hunt/0", "/api/hunt/02", "/api/hunt/1000", "/api/hunt/x"] {
+        assert_eq!(json(bad).0, 400, "{bad}");
+    }
+
     // A signed message: the signature is checked, then the chain is asked which key the account answers to.
     let text = |signed: &SignedMessage| serde_json::to_string(signed).unwrap();
     let prefix = eonproof_core::sig::address_prefix();
