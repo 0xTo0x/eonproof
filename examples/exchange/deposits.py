@@ -16,7 +16,8 @@ be stopped and started at any time. A line may be printed twice if it is
 stopped at the wrong moment: act on each transaction id once.
 
 The first run starts at the newest block (or --from-height) and sees only
-what comes after. Needs nothing but Python 3 and a node's --rpc interface.
+what comes after. It also remembers, by hash, as many blocks under that one
+as --confirmations, so that it can follow the chain if they are replaced. Needs nothing but Python 3 and a node's --rpc interface.
 """
 import argparse, json, os, sys, time, urllib.error, urllib.request
 
@@ -66,7 +67,8 @@ def step(rpc, address, confirmations, state):
                     del state["deposits"][id]
             changed = True
             continue
-        for tx in block["transactions"]:
+        # Blocks up to the one the first run started on are only remembered, never read for deposits.
+        for tx in block["transactions"] if block["height"] > state.get("from", -1) else ():
             action = tx["action"]
             if action["type"] == "transfer" and action["to"] == address:
                 deposit = {
@@ -91,6 +93,24 @@ def step(rpc, address, confirmations, state):
     return changed
 
 
+def first_state(rpc, address, start, confirmations):
+    """What a first run knows: the block it starts on and, by hash only, the blocks just under it.
+
+    Those are there to be stepped back over. The newest block is the one most
+    likely to be replaced, and with nothing under it remembered the script
+    could not follow the chain past that and would stop for good.
+    """
+    blocks = []
+    for height in range(max(0, start - confirmations), start + 1):
+        block = get(rpc, f"/block/{height}")
+        if block is None:
+            sys.exit(f"the node has no block {height}")
+        if blocks and block["prev_hash"] != blocks[-1][1]:
+            sys.exit("the chain changed while it was being read; start again")
+        blocks.append([block["height"], block["hash"]])
+    return {"address": address, "from": start, "blocks": blocks, "deposits": {}}
+
+
 def main():
     p = argparse.ArgumentParser(description="Watch an Eonproof address for deposits.")
     p.add_argument("--address", required=True)
@@ -107,10 +127,7 @@ def main():
             sys.exit(f"{a.state} belongs to another address")
     else:
         start = a.from_height if a.from_height is not None else get(a.rpc, "/status")["height"]
-        block = get(a.rpc, f"/block/{start}")
-        if block is None:
-            sys.exit(f"the node has no block {start}")
-        state = {"address": a.address, "blocks": [[block["height"], block["hash"]]], "deposits": {}}
+        state = first_state(a.rpc, a.address, start, a.confirmations)
         save(a.state, state)
     while True:
         try:

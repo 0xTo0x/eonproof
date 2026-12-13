@@ -63,4 +63,24 @@ got = events(rpc, state)
 assert got == [("removed", "d2"), ("REVERSED", "d1"), ("seen", "d2"), ("credited", "d2")], got
 assert [b[1] for b in state["blocks"]] == ["g", "a1", "a2", "b3", "b4", "b5", "b6"]
 assert list(state["deposits"]) == ["d2"]
+
+# A first run starts on the newest block, which is the one most likely to be replaced. It remembers
+# the blocks just under it, so it steps back over them and goes on instead of stopping for good.
+chain[:] = [block(0, None, "g"), block(1, "g", "a1"), block(2, "a1", "a2"), block(3, "a2", "a3")]
+state = deposits.first_state(rpc, ME, 3, 2)
+assert state["blocks"] == [[1, "a1"], [2, "a2"], [3, "a3"]] and state["from"] == 3
+chain[3:] = [block(3, "a2", "b3", [("early", ME, 5, "")]), block(4, "b3", "b4", [("d3", ME, 900, "tag-3")]), block(5, "b4", "b5")]
+got = events(rpc, state)
+assert got == [("seen", "d3"), ("credited", "d3")], got
+assert [b[1] for b in state["blocks"]] == ["a1", "a2", "b3", "b4", "b5"]
+# "early" is in the block that took the place of the one the run started on: before its time, as that block was.
+assert list(state["deposits"]) == ["d3"]
+
+# Replaced further back than it remembers, it still stops and asks for a person.
+chain[:] = [block(0, None, "g"), block(1, "g", "c1"), block(2, "c1", "c2"), block(3, "c2", "c3"), block(4, "c3", "c4"), block(5, "c4", "c5"), block(6, "c5", "c6")]
+try:
+    events(rpc, state)
+    raise AssertionError("a chain replaced below everything remembered was followed")
+except SystemExit as stop:
+    assert "needs a person" in str(stop)
 print("ok: deposits are followed through a replaced chain")
