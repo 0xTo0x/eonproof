@@ -6,9 +6,29 @@ import { useState } from "react";
 type Entry = { id: string; by: string; fingerprint: string; block_height: number; position: number; timestamp: number };
 type Listed = { state: "idle" } | { state: "working" } | { state: "listed"; puzzle: string; entries: Entry[]; more: boolean } | { state: "problem"; text: string };
 
-/** An answer as it is fingerprinted: lower-case letters and digits, nothing else. */
+/**
+ * An answer as it is fingerprinted: its letters a to z in lower case and its digits, nothing else.
+ * The node writes an answer the same way (`plain` in crates/node/src/hunt.rs). Other letters are
+ * taken out before the rest is lower-cased, so that none of them is turned into one of a to z.
+ */
 function plain(answer: string): string {
-  return answer.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return answer.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+}
+
+/** What every address looks like: a network's prefix, 64 hex digits, and 8 more that check them. */
+const ADDRESS = /^[a-z]{1,8}[0-9a-f]{72}$/;
+
+/**
+ * Whether the node takes this for an address of its network. The last digits of an address check the
+ * rest, and only the node works them out, so it is asked. Null when it could not be asked.
+ */
+async function isAddress(address: string): Promise<boolean | null> {
+  try {
+    const response = await fetch(`/api/light/names/${address}`, { cache: "no-store" });
+    return response.ok ? true : response.status === 400 ? false : null;
+  } catch {
+    return null;
+  }
 }
 
 async function fingerprint(puzzle: string, answer: string, address: string): Promise<string> {
@@ -41,12 +61,24 @@ function Enter() {
   const [address, setAddress] = useState("");
   const [memo, setMemo] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [unchecked, setUnchecked] = useState(false);
   const ready = isPuzzle(puzzle) && plain(answer) !== "" && address.trim() !== "";
 
   async function make(event: React.FormEvent) {
     event.preventDefault();
     setCopied(false);
-    setMemo(`hunt:${puzzle}:${await fingerprint(puzzle, plain(answer), address.trim())}`);
+    setMemo(null);
+    setUnchecked(false);
+    // An entry fingerprinted with an address that is not the sender's can never be shown to be right,
+    // so a mistyped one is refused here, before anything is paid for.
+    const from = address.trim();
+    if (!ADDRESS.test(from)) return setProblem("That is not an address. An address is a short prefix followed by 72 digits and letters a to f, all lower case.");
+    const known = await isAddress(from);
+    if (known === false) return setProblem("That address is mistyped, or belongs to another network. Copy it from your wallet again.");
+    setProblem(null);
+    setUnchecked(known === null);
+    setMemo(`hunt:${puzzle}:${await fingerprint(puzzle, plain(answer), from)}`);
   }
 
   return (
@@ -64,8 +96,9 @@ function Enter() {
         </label>
         <label className="block text-sm">
           <span className="mb-1 block text-slate">The address you will send from</span>
-          <input className={field} autoComplete="off" spellCheck={false} value={address} onChange={(e) => (setAddress(e.target.value), setMemo(null))} />
+          <input className={field} autoComplete="off" spellCheck={false} value={address} onChange={(e) => (setAddress(e.target.value), setMemo(null), setProblem(null))} />
         </label>
+        {problem && <p className="text-sm text-amber">{problem}</p>}
         <button type="submit" disabled={!ready} className="rounded-lg bg-ink px-4 py-2 font-semibold text-fog disabled:opacity-40">
           Make the memo
         </button>
@@ -76,6 +109,12 @@ function Enter() {
           <button type="button" className="mt-2 text-sm text-verdigris hover:underline" onClick={() => navigator.clipboard.writeText(memo).then(() => setCopied(true))}>
             {copied ? "Copied" : "Copy"}
           </button>
+          {unchecked && (
+            <p className="mt-3 text-sm text-amber">
+              The address could not be checked just now. Compare it with the one in your wallet before you send: an entry made with a
+              wrong address cannot be put right.
+            </p>
+          )}
           <p className="mt-3 text-sm text-slate">
             In your wallet, send the smallest amount to your own address with this as the memo. It must come from the address above:
             the same memo from any other address is not an entry. Your answer is not sent anywhere by this page.

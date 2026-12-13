@@ -202,6 +202,12 @@ fn explorer_shows_blocks_transactions_and_addresses() {
     assert_eq!(listed["by"], alice_addr.to_string());
     assert_eq!(listed["fingerprint"], eonproof_core::codec::to_hex(&entry));
     assert_eq!(listed["id"], entered.to_string());
+    // The page asks this before it fingerprints an address: one the node takes is 200, one with a digit changed is 400.
+    let typed = alice_addr.to_string();
+    let wrong = format!("{}{}", &typed[..typed.len() - 1], if typed.ends_with('0') { '1' } else { '0' });
+    assert_eq!((json(&format!("/api/light/names/{typed}")).0, json(&format!("/api/light/names/{wrong}")).0), (200, 400));
+    // An entry does not depend on how its answer was typed.
+    assert_eq!(eonproof::hunt::fingerprint(2, " Nonce! ", &alice_addr), entry);
     // A puzzle nobody has entered is an empty list, and a number written any other way is refused.
     assert_eq!(json("/api/hunt/3").1["entries"].as_array().map(Vec::len), Some(0));
     // The list goes on from a place in the chain: after the entry's own place there is nothing more.

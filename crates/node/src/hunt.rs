@@ -6,6 +6,9 @@
 //! hunt:<number>:<sha256("eonproof-hunt|<number>|<answer>|<address>") in hex>
 //! ```
 //!
+//! The answer is written one way before it is fingerprinted (see `plain`),
+//! so that an entry does not depend on how its answer was typed.
+//!
 //! While the puzzle is open an entry shows nothing of the answer, and one
 //! copied into another address's payment is worth nothing, because the
 //! address is part of what was fingerprinted. Once the answer is published
@@ -22,9 +25,18 @@ const PREFIX: &str = "hunt:";
 /// Puzzles are numbered from 1 to this.
 pub const MAX_PUZZLE: u32 = 999;
 
-/// The fingerprint an address enters for `answer` to puzzle `number`.
+/// An answer as it is fingerprinted: its letters `a` to `z` in lower case and
+/// its digits, and nothing else. Spaces, punctuation, capitals and letters of
+/// other alphabets do not count, so "Proof of Work!" and "proofofwork" are one
+/// answer. The explorer's page writes an answer the same way.
+pub fn plain(answer: &str) -> String {
+    answer.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
+}
+
+/// The fingerprint an address enters for `answer` to puzzle `number`. The
+/// answer is fingerprinted as `plain` writes it, however it was typed.
 pub fn fingerprint(number: u32, answer: &str, address: &Address) -> [u8; 32] {
-    let text = format!("eonproof-hunt|{number}|{answer}|{address}");
+    let text = format!("eonproof-hunt|{number}|{}|{address}", plain(answer));
     digest::digest(&digest::SHA256, text.as_bytes()).as_ref().try_into().expect("SHA-256 is 32 bytes")
 }
 
@@ -60,6 +72,14 @@ mod tests {
         // What a browser or a shell gives for the same text.
         let text = format!("eonproof-hunt|2|nonce|{a}");
         assert_eq!(&mine[..], digest::digest(&digest::SHA256, text.as_bytes()).as_ref());
+
+        // However the answer is typed, it is one answer.
+        for typed in ["Nonce", " n-o-n-c-e ", "NONCE!", "no\u{e9}nce", "no\tnce\n"] {
+            assert_eq!(fingerprint(2, typed, &a), mine, "{typed:?}");
+        }
+        assert_eq!(plain("Proof of Work, 2nd!"), "proofofwork2nd");
+        // Letters that only become a to z when lower-cased by the rules of another alphabet are left out, not turned.
+        assert_eq!((plain("\u{212a}elvin"), plain("\u{130}stanbul")), ("elvin".to_string(), "stanbul".to_string()));
 
         let memo = memo_for(2, &mine);
         assert!(memo.len() <= eonproof_core::tx::MAX_MEMO_BYTES && memo_for(MAX_PUZZLE, &mine).len() <= eonproof_core::tx::MAX_MEMO_BYTES);
