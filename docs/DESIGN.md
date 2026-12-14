@@ -36,7 +36,10 @@ as a bug and check both. File references are to `crates/core/src` unless noted.
 "eonproof-sig-v1" || scheme id (1 byte) || domain (1 byte) || payload
 ```
 
-with domains `1` transaction, `2` rotation proof, `3` peer authentication. The
+with domains `1` transaction, `2` rotation proof, `3` peer authentication, and
+`4` a message a person signs to show they hold an address
+(`crates/node/src/message.rs`; the payload is the address and the text). A
+signature made under one domain is never accepted under another. The
 payload is signed in full, not hashed first. ML-DSA and SLH-DSA are used in
 pure mode with an empty context string; signing is hedged (randomised).
 
@@ -807,5 +810,8 @@ what any other peer says, and every block is validated in full.
 
 ## 12. Not in this version
 
-Smart contracts, light-client proofs, multi-signature accounts, hardware-wallet support, and a
-mainnet parameter set.
+Smart contracts, hardware-wallet support, and a mainnet parameter set.
+
+Two things once listed here are built: accounts held by several keys (section
+4, "Accounts with several keys") and proofs for wallets that keep only headers
+(section 9, "Wallets that keep only headers").
