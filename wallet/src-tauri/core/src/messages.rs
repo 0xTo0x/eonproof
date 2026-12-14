@@ -5,7 +5,7 @@ use crate::{App, Reply};
 use eonproof::client;
 use eonproof::message::{SignedMessage, Verdict};
 use serde::Serialize;
-use std::time::Instant;
+use crate::LastActivity;
 use zeroize::Zeroizing;
 
 /// Signs `message` with the key the open account answers to. The password is
@@ -18,7 +18,7 @@ pub fn sign_message_impl(app: &App, message: String, password: String) -> Reply<
     // Ask which key the account answers to now, if a node can be reached; otherwise the one last known.
     let node = inner.node().ok();
     let unlocked = inner.unlocked()?;
-    unlocked.last_activity = Instant::now();
+    unlocked.last_activity = LastActivity::now();
     if let Some(account) = node.and_then(|node| client::call(node, "GET", &format!("/account/{}", unlocked.address), "").ok()) {
         unlocked.select(&account)?;
     }

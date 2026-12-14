@@ -181,7 +181,7 @@ fn build(app: &App, inner: &mut Inner, id: &str, cancel: bool, fee: &str) -> Rep
     let gone = "This payment is no longer waiting: a block has taken it, or the node no longer holds it. Nothing was changed.";
     let note = waiting.into_iter().find(|n| n.id == id).ok_or(gone)?;
     let unlocked = inner.unlocked()?;
-    unlocked.last_activity = Instant::now();
+    unlocked.last_activity = LastActivity::now();
     let active = unlocked.select(&account)?;
     let wallet = &unlocked.keys[active];
     let chain_nonce = account["nonce"].as_u64().unwrap_or(0);

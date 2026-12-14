@@ -107,7 +107,7 @@ fn the_wallet_locks_itself_when_idle() {
     let rewind = |by: Duration| {
         let mut inner = app.lock().unwrap();
         let unlocked = inner.unlocked.as_mut().unwrap();
-        unlocked.last_activity = Instant::now().checked_sub(by).expect("clock too young for this test");
+        unlocked.last_activity.steady = Instant::now().checked_sub(by).expect("clock too young for this test");
     };
     rewind(AUTO_LOCK - Duration::from_secs(30));
     assert!(session_impl(&app).unwrap().unwrap().locks_in_secs <= 30);
@@ -119,6 +119,57 @@ fn the_wallet_locks_itself_when_idle() {
     activity_impl(&app).unwrap();
     assert!(session_impl(&app).unwrap().is_none());
     assert!(app.lock().unwrap().unlocked.is_none());
+}
+
+/// Moves the time of day noted at the last activity, and nothing else: what a computer that was asleep for `by`
+/// looks like on macOS and Linux, where the other clock stood still meanwhile.
+fn asleep_for(app: &App, by: Duration) {
+    let mut inner = app.lock().unwrap();
+    let unlocked = inner.unlocked.as_mut().unwrap();
+    unlocked.last_activity.wall = SystemTime::now() - by;
+}
+
+#[test]
+fn time_asleep_counts_towards_the_lock() {
+    let app = temp_app("asleep");
+    create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    asleep_for(&app, AUTO_LOCK - Duration::from_secs(30));
+    assert!(session_impl(&app).unwrap().unwrap().locks_in_secs <= 30);
+    activity_impl(&app).unwrap();
+    assert!(session_impl(&app).unwrap().unwrap().locks_in_secs > 500);
+    // Asleep past the limit: locked when it wakes, and activity cannot bring it back.
+    asleep_for(&app, AUTO_LOCK + Duration::from_secs(1));
+    activity_impl(&app).unwrap();
+    assert!(session_impl(&app).unwrap().is_none());
+    assert!(app.lock().unwrap().unlocked.is_none());
+
+    // A clock set back does not keep the wallet open: the other clock still counts.
+    unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap();
+    {
+        let mut inner = app.lock().unwrap();
+        let unlocked = inner.unlocked.as_mut().unwrap();
+        unlocked.last_activity.steady = Instant::now().checked_sub(AUTO_LOCK + Duration::from_secs(1)).expect("clock too young for this test");
+        unlocked.last_activity.wall = SystemTime::now() + Duration::from_secs(3600);
+    }
+    assert!(session_impl(&app).unwrap().is_none());
+}
+
+#[test]
+fn the_wallet_locks_itself_without_being_asked_anything() {
+    let dir = std::env::temp_dir().join(format!("eonproof-wallet-test-{}-unasked", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Opened as the application opens it, with no node of its own to start.
+    let settings = Settings { builtin_node: false, node: "127.0.0.1:1".into(), ..Settings::default() };
+    std::fs::write(dir.join("settings.json"), serde_json::to_string(&settings).unwrap()).unwrap();
+    let app = App::open(dir).unwrap();
+    create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    // Not yet idle for long enough: several checks go by and it stays open.
+    std::thread::sleep(3 * IDLE_CHECK);
+    assert!(app.lock().unwrap().unlocked.is_some());
+    asleep_for(&app, AUTO_LOCK + Duration::from_secs(1));
+    // Only the state is looked at: no command is called, so nothing but the wallet's own check can have locked it.
+    wait_for("the wallet to lock itself", || app.lock().unwrap().unlocked.is_none());
 }
 
 #[test]
