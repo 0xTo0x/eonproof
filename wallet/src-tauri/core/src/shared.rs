@@ -361,13 +361,26 @@ pub fn shared_prepare_impl(app: &App, name: String, to: String, amount: String, 
         return Err(format!("The node asks for a fee above {} EPROOF, which this wallet refuses to pay.", format_coins(FEE_CEILING)));
     }
     let balance = client::field_u64(&account, "balance")?;
-    if u128::from(amount) + u128::from(body.fee) > u128::from(balance) {
-        return Err(format!(
-            "Not enough funds. The shared account holds {} EPROOF; this payment needs {} plus a fee of {}.",
-            format_coins(balance),
-            format_coins(amount),
-            format_coins(body.fee)
-        ));
+    // What the chain takes on top when the recipient has no account yet. Counted here, before anyone is asked to
+    // sign: a payment the account cannot cover is otherwise found out only when the last holder sends it.
+    let charge = client::opening_charge(node, &from, &to)?;
+    if u128::from(amount) + u128::from(body.fee) + u128::from(charge) > u128::from(balance) {
+        return Err(if charge > 0 {
+            format!(
+                "Not enough funds. The shared account holds {} EPROOF; this payment needs {}, a fee of {} and {} to open the recipient's account, which has never held coins.",
+                format_coins(balance),
+                format_coins(amount),
+                format_coins(body.fee),
+                format_coins(charge)
+            )
+        } else {
+            format!(
+                "Not enough funds. The shared account holds {} EPROOF; this payment needs {} plus a fee of {}.",
+                format_coins(balance),
+                format_coins(amount),
+                format_coins(body.fee)
+            )
+        });
     }
     let prefix = status["address_prefix"].as_str().unwrap_or(ADDRESS_PREFIX);
     describe(app, &Request::new(&genesis, prefix, &body, &key, reveal), &mine, &me)

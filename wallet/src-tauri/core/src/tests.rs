@@ -1534,6 +1534,44 @@ fn a_file_is_stamped_by_paying_yourself_its_fingerprint() {
     node.handle.stop();
 }
 
+/// A shared account's payment to an address that has never held coins needs the charge for opening it too. That is
+/// counted when the payment is prepared, not left for the node to refuse after every holder has signed.
+#[test]
+fn a_shared_payment_that_opens_an_account_counts_what_that_costs() {
+    let scheme = "hybrid-ed25519-ml-dsa-65";
+    let (a, b) = (temp_app("shared-opening-a"), temp_app("shared-opening-b"));
+    for app in [&a, &b] {
+        create_wallet_impl(app, "Main".into(), PASSWORD.into(), scheme.into()).unwrap();
+    }
+    let keys = vec![my_public_key_impl(&a).unwrap(), my_public_key_impl(&b).unwrap()];
+    let shared = Address::parse(&shared_add_impl(&a, "Treasury".into(), 2, keys.clone()).unwrap().address).unwrap();
+    shared_add_impl(&b, "Treasury".into(), 2, keys).unwrap();
+    let node = start_node_with(909_043, vec![(shared, 10 * COIN)], |params| {
+        params.account_charge = Some(eonproof_core::params::AccountCharge { height: 0, amount: COIN });
+    });
+    for app in [&a, &b] {
+        set_settings_impl(app, node.rpc.to_string(), String::new(), false, false).unwrap();
+    }
+    let friend = Address([0x47; 32]);
+
+    // 9.5 and its fee are within the 10 the account holds; with 1 more to open the recipient's account they are not.
+    let refused = shared_prepare_impl(&a, "Treasury".into(), friend.to_string(), "9.5".into(), String::new()).unwrap_err();
+    assert!(refused.contains("open the recipient's account"), "{refused}");
+    // The shared account paying itself opens nothing.
+    shared_prepare_impl(&a, "Treasury".into(), shared.to_string(), "9.5".into(), String::new()).unwrap();
+
+    // What does fit is signed, sent and taken by the chain, charge and all.
+    let prepared = shared_prepare_impl(&a, "Treasury".into(), friend.to_string(), "8".into(), String::new()).unwrap();
+    overview_impl(&b).unwrap();
+    let once = request_sign_impl(&a, prepared.text, PASSWORD.into()).unwrap();
+    let twice = request_sign_impl(&b, once.text, PASSWORD.into()).unwrap();
+    assert!(twice.complete);
+    request_send_impl(&b, twice.text).unwrap();
+    wait_for("the payment to be mined", || node.handle.account(friend).unwrap().balance == 8 * COIN);
+    assert!(node.handle.account(shared).unwrap().balance < COIN, "the charge was taken as well as the payment and its fee");
+    node.handle.stop();
+}
+
 /// Paying an address that has never held coins costs extra, once: the quote
 /// says so and counts it, and the chain takes exactly that.
 #[test]
