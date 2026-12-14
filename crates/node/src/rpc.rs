@@ -320,6 +320,11 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
 /// Limits for the HTTP server. Requests are tiny, so the limits are tight.
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_CONNECTIONS: usize = 32;
+/// The most requests being answered at once. A connection closed to make room
+/// gives up its place, but a request already handed to the node keeps its
+/// thread until the node answers, which can take as long as the node takes.
+/// Past this many, new connections are closed unanswered until some are done.
+const MAX_AT_WORK: usize = 4 * MAX_CONNECTIONS;
 /// A request must arrive in full within this long, however it is paced.
 const REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 /// A reply must be written within this long, however slowly the client reads.
@@ -511,7 +516,8 @@ pub fn serve(addr: SocketAddr, client: NodeClient, stop: Arc<AtomicBool>) -> io:
 
 /// Runs a small strict HTTP server: one request per connection, one thread
 /// per connection, a bounded number of connections with the oldest closed to
-/// make room, and absolute deadlines for reading a request and writing a reply.
+/// make room, a bounded number of threads whatever the connections do, and
+/// absolute deadlines for reading a request and writing a reply.
 pub(crate) fn serve_http(
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -526,6 +532,8 @@ pub(crate) fn serve_http(
     // closed to make room, so idle connections cannot lock other clients out.
     let open: Arc<Mutex<Vec<(usize, TcpStream)>>> = Arc::new(Mutex::new(Vec::new()));
     let next_id = AtomicUsize::new(0);
+    // Threads that have not finished with their connection, open or closed.
+    let at_work = Arc::new(AtomicUsize::new(0));
     let handle = thread::Builder::new().name(thread_name.into()).spawn(move || {
         while !stop.load(Ordering::SeqCst) {
             let stream = match listener.accept() {
@@ -539,6 +547,11 @@ pub(crate) fn serve_http(
                     continue;
                 }
             };
+            if at_work.load(Ordering::SeqCst) >= MAX_AT_WORK {
+                // Dropped unanswered: every thread there may be is still busy with an earlier request.
+                let _ = stream.shutdown(Shutdown::Both);
+                continue;
+            }
             let id = next_id.fetch_add(1, Ordering::SeqCst);
             let Ok(handle_copy) = stream.try_clone() else { continue };
             if let Ok(mut list) = open.lock() {
@@ -549,7 +562,8 @@ pub(crate) fn serve_http(
                 list.push((id, handle_copy));
             }
             // Each connection gets its own thread, so one slow client delays nobody else.
-            let (handler, open_in_thread) = (handler.clone(), open.clone());
+            let (handler, open_in_thread, at_work_in_thread) = (handler.clone(), open.clone(), at_work.clone());
+            at_work.fetch_add(1, Ordering::SeqCst);
             let spawned = thread::Builder::new().spawn(move || {
                 let mut stream = stream;
                 if stream.set_nonblocking(false).is_ok() {
@@ -559,8 +573,10 @@ pub(crate) fn serve_http(
                 if let Ok(mut list) = open_in_thread.lock() {
                     list.retain(|(i, _)| *i != id);
                 }
+                at_work_in_thread.fetch_sub(1, Ordering::SeqCst);
             });
             if spawned.is_err() {
+                at_work.fetch_sub(1, Ordering::SeqCst);
                 if let Ok(mut list) = open.lock() {
                     list.retain(|(i, s)| {
                         if *i == id {
@@ -591,6 +607,48 @@ mod tests {
             headers: headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect(),
             body: Vec::new(),
         }
+    }
+
+    /// Closing the oldest connection frees its place, not the thread answering it: a request the node is slow to
+    /// answer keeps its thread until the answer comes. However many connections arrive meanwhile, the threads at
+    /// work stay within a limit, and the server answers again once they are done.
+    #[test]
+    fn requests_being_answered_are_bounded_however_many_connections_arrive() {
+        let (at_work, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let handler: Handler = {
+            let (at_work, most) = (at_work.clone(), most.clone());
+            Arc::new(move |request| {
+                if request.is_ok_and(|r| r.path == "/slow") {
+                    most.fetch_max(at_work.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(1500));
+                    at_work.fetch_sub(1, Ordering::SeqCst);
+                }
+                Reply::json(200, &json!({ "ok": true }))
+            })
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (addr, server) = serve_http(([127, 0, 0, 1], 0).into(), stop.clone(), 1024, "http-test", handler).unwrap();
+        let ask = |path: &str| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).unwrap();
+            stream
+        };
+        // Many times the connection limit, each a whole request that takes a while to answer.
+        let asked: Vec<TcpStream> = (0..10 * MAX_CONNECTIONS).map(|_| { thread::sleep(Duration::from_millis(2)); ask("/slow") }).collect();
+        thread::sleep(Duration::from_millis(400));
+        let most = most.load(Ordering::SeqCst);
+        assert!(most >= MAX_CONNECTIONS, "the test did not load the server: {most}");
+        assert!(most <= MAX_AT_WORK, "{most} requests were being answered at once");
+        drop(asked);
+        // When they are done the server answers as before.
+        thread::sleep(Duration::from_millis(1800));
+        let mut reply = String::new();
+        let mut stream = ask("/quick");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = stream.read_to_string(&mut reply);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+        stop.store(true, Ordering::SeqCst);
+        server.join().unwrap();
     }
 
     #[test]
