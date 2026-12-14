@@ -474,6 +474,19 @@ function Request({
               {request.fee} {TICKER}
             </span>,
           )}
+          {request.opens_account &&
+            row(
+              "Opening",
+              <>
+                <span className="selectable tabular-nums">
+                  {request.opens_account} {TICKER}
+                </span>
+                <span className="mt-1 block text-slate">
+                  The recipient's address has never held coins, so the payment also opens its account. This is taken from the paying account on top of
+                  the amount and the fee, and is destroyed, not paid to anyone. It is what the node says now and is not part of what is signed.
+                </span>
+              </>,
+            )}
           {row("Number", `${request.number}. It must be sent before the account sends anything else.`)}
           {row(
             "Signatures",

@@ -17,7 +17,7 @@ let shared = [sharedAccount];
 const request = (signed: number, to: string, amount: string, memo: string) => ({
   text: JSON.stringify({ format: "eonproof-transaction-to-sign-1", signed, to, amount, memo }),
   kind: "payment", from: sharedAccount.address, own: false, from_name: "Treasury", to, amount, memo: memo || null, new_key: null,
-  fee: "0.00014102", number: 0, needed: 2, signed, holders: [1, 0, 2].map((i, n) => ({ ...holder(i, 0), position: n + 1, signed: n < signed })),
+  fee: "0.00014102", opens_account: null, number: 0, needed: 2, signed, holders: [1, 0, 2].map((i, n) => ({ ...holder(i, 0), position: n + 1, signed: n < signed })),
   proofs_missing: 0, can_sign: signed < 2 && signed !== 1 ? true : signed === 0, complete: signed >= 2,
 });
 const session = { name: "Main", address, scheme: "hybrid-ed25519-ml-dsa-65", has_phrase: true, locks_in_secs: 600 };
