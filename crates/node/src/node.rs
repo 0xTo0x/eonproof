@@ -630,6 +630,29 @@ fn replay(chain: &mut Chain, store: &mut BlockStore, order: Vec<Hash32>, now: u6
     }
 }
 
+/// The file in a data folder that the node using it holds locked.
+const LOCK_FILE: &str = "lock";
+
+/// Takes the data folder for one node. Two nodes on one folder each append blocks to the same file at the place
+/// they believe is its end, and each replaces the file without the other knowing: what one wrote the other writes
+/// over, and blocks they hold can no longer be read back. So the folder holds a file that the node using it keeps
+/// locked until it has stopped, and a second node, in this process or another, is refused before it touches anything.
+///
+/// The lock is the operating system's and goes when the node's process does, however it ends: a file left behind
+/// by a node that was killed does not keep the next one out. Where the folder cannot be locked at all (some network
+/// file systems), the node starts without, as it did before there was a lock.
+fn lock_data_dir(dir: &Path) -> io::Result<Option<std::fs::File>> {
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!("the data folder {} is in use by another node that is running; two nodes cannot share one folder", dir.display()),
+        )),
+        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+    }
+}
+
 pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
     let params = config.params.clone();
     let bad_input = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
@@ -639,9 +662,13 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
     let max_block = params.max_block_bytes as usize;
     let mut chain = Chain::new(params.clone()).map_err(|e| bad_input(e.to_string()))?;
 
-    if let Some(dir) = &config.data_dir {
-        std::fs::create_dir_all(dir)?;
-    }
+    let data_lock = match &config.data_dir {
+        None => None,
+        Some(dir) => {
+            std::fs::create_dir_all(dir)?;
+            lock_data_dir(dir)?
+        }
+    };
     let identity = load_or_create_identity(config.data_dir.as_ref())?;
     let my_node_id = transport::node_id(&identity.public_key().map_err(|e| io::Error::other(e.to_string()))?);
 
@@ -779,6 +806,7 @@ pub fn start(config: NodeConfig) -> io::Result<NodeHandle> {
         last_job: Instant::now(),
         work: Vec::new(),
         last_status: Instant::now(),
+        _data_lock: data_lock,
     };
     threads.push(spawn("node", Box::new(move || node.run(events_rx)))?);
 
@@ -1301,6 +1329,8 @@ struct Node {
     /// Blocks handed to outside miners, by the hash of their header with a zero nonce.
     work: Vec<(Hash32, Block)>,
     last_status: Instant,
+    /// Held for as long as the node has its data folder; see `lock_data_dir`.
+    _data_lock: Option<std::fs::File>,
 }
 
 impl Node {
@@ -2572,6 +2602,32 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_data_folder_is_one_nodes_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("eonproof-node-test-{}-one-folder", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = || {
+            let mut config = NodeConfig::new(ChainParams::dev(unix_now() - 1_000_000));
+            config.data_dir = Some(dir.clone());
+            config
+        };
+        let first = start(config()).unwrap();
+        // A second node on the folder is refused, and says why, while the first goes on.
+        let refused = start(config()).err().expect("a second node was started on the same folder");
+        assert_eq!(refused.kind(), io::ErrorKind::ResourceBusy);
+        assert!(refused.to_string().contains("in use by another node"), "{refused}");
+        assert_eq!(first.status().unwrap().height, 0);
+        // Another folder is another matter.
+        let mut elsewhere = config();
+        elsewhere.data_dir = Some(dir.join("elsewhere"));
+        start(elsewhere).unwrap().stop();
+        // Once the first has stopped the folder is free again; the file it locked is still there and keeps nobody out.
+        first.stop();
+        assert!(dir.join(LOCK_FILE).exists());
+        start(config()).unwrap().stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn hash(n: u32) -> Hash32 {
         let mut bytes = [0u8; 32];

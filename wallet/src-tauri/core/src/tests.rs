@@ -16,7 +16,7 @@ fn temp_app(name: &str) -> App {
     // Tests bring their own nodes. Until one is set, nothing answers: the default
     // address may have a real node behind it on the machine running the tests.
     let settings = Settings { builtin_node: false, node: "127.0.0.1:1".into(), ..Settings::default() };
-    App { dir, inner: Arc::new(Mutex::new(Inner::new(settings))) }
+    App { dir, inner: Arc::new(Mutex::new(Inner::new(settings))), builtin_turn: Arc::default() }
 }
 
 struct TestNode {
@@ -685,6 +685,63 @@ fn a_start_of_the_built_in_node_that_was_called_off_is_not_taken_for_the_next() 
     stop_builtin(&app);
     started(&app.inner, third, Err("the third start failed".into()));
     assert_eq!(state(&app), "off");
+}
+
+#[test]
+fn a_start_of_the_built_in_node_waits_for_the_one_before_it_to_let_go_of_the_folder() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    let app = temp_app("builtin-turns");
+    let begin = |app: &App| {
+        let mut inner = app.lock().unwrap();
+        inner.builtin = BuiltIn::Starting;
+        inner.builtin_start += 1;
+        inner.builtin_start
+    };
+    // How many starts are at work on the folder at this moment, the most there ever were at once, and how many in all.
+    let (at_work, most, opened) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    // A start whose node takes until `done` is heard from to open; it says when it has begun.
+    let run = |start: u64, begun: mpsc::Sender<u64>, done: mpsc::Receiver<()>| {
+        let (turn, shared, at_work, most, opened) = (app.builtin_turn.clone(), app.inner.clone(), at_work.clone(), most.clone(), opened.clone());
+        std::thread::spawn(move || {
+            start_in_turn(&turn, &shared, start, || {
+                most.fetch_max(at_work.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                opened.fetch_add(1, Ordering::SeqCst);
+                begun.send(start).unwrap();
+                let _ = done.recv_timeout(Duration::from_secs(30));
+                at_work.fetch_sub(1, Ordering::SeqCst);
+                Err(format!("start {start} came to nothing"))
+            })
+        })
+    };
+    let (begun, hear) = mpsc::channel();
+    let ((finish_first, first_done), (finish_second, second_done), (finish_third, third_done)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
+
+    // The first start is under way when the settings change twice: it is called off, a second is begun and called
+    // off in its turn, and a third is the one wanted.
+    let wait = Duration::from_secs(30);
+    let first = run(begin(&app), begun.clone(), first_done);
+    assert_eq!(hear.recv_timeout(wait).unwrap(), 1);
+    stop_builtin(&app);
+    let second = run(begin(&app), begun.clone(), second_done);
+    stop_builtin(&app);
+    let third = run(begin(&app), begun.clone(), third_done);
+
+    // While the first has the folder, neither of the others touches it.
+    assert!(hear.recv_timeout(Duration::from_millis(500)).is_err(), "a start opened the folder while another had it");
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+
+    // The first lets go. The second was called off while it waited and opens nothing; the third has its turn.
+    finish_first.send(()).unwrap();
+    assert_eq!(hear.recv_timeout(wait).unwrap(), 3);
+    assert!(matches!(app.lock().unwrap().builtin, BuiltIn::Starting));
+    finish_third.send(()).unwrap();
+    for thread in [first, second, third] {
+        thread.join().unwrap();
+    }
+    assert_eq!((opened.load(Ordering::SeqCst), most.load(Ordering::SeqCst)), (2, 1), "starts that opened the folder, and the most at once");
+    assert!(matches!(&app.lock().unwrap().builtin, BuiltIn::Failed(problem) if problem == "start 3 came to nothing"));
+    drop(finish_second);
 }
 
 #[test]
