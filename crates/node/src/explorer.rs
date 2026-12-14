@@ -390,6 +390,12 @@ impl Explorer {
         const RECENT: usize = 240;
         const POINTS: usize = 168;
         let Ok(status) = self.client.status() else { return Page::Unavailable };
+        // Coins nobody can spend: what was paid for names and to open accounts sits at two addresses no key hashes to.
+        // The node is asked before the index is taken, not while it is held: a node busy with a block answers when
+        // it can, and meanwhile nothing else that reads the index, nor the thread that adds blocks to it, should wait.
+        let held = |address: Address| self.client.account(address).map(|info| info.balance);
+        let (names_account, opened_accounts) = (eonproof_core::names::names_account(), eonproof_core::state::opened_accounts());
+        let (Ok(for_names), Ok(for_accounts)) = (held(names_account), held(opened_accounts)) else { return Page::Unavailable };
         let Ok(index) = self.index.lock() else { return Page::Unavailable };
         let now = unix_now();
         let window = |secs: u64| {
@@ -421,10 +427,6 @@ impl Explorer {
         let step = week.len().div_ceil(POINTS).max(1);
         let difficulty: Vec<Value> = week.iter().rev().step_by(step).map(|(height, row)| json!([height, row.timestamp, row.difficulty.to_string()])).collect();
         let params = &self.client.params;
-        // Coins nobody can spend: what was paid for names and to open accounts sits at two addresses no key hashes to.
-        let held = |address: Address| self.client.account(address).map(|info| info.balance);
-        let (names_account, opened_accounts) = (eonproof_core::names::names_account(), eonproof_core::state::opened_accounts());
-        let (Ok(for_names), Ok(for_accounts)) = (held(names_account), held(opened_accounts)) else { return Page::Unavailable };
         let issued = params.alloc.iter().map(|(_, amount)| u128::from(*amount)).sum::<u128>() + params.issued_through(status.height);
         let destroyed = u128::from(for_names) + u128::from(for_accounts);
         let whole = |amount: u128| format_coins(u64::try_from(amount).unwrap_or(u64::MAX));
