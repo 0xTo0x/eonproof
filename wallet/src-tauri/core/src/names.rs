@@ -90,7 +90,18 @@ fn store(app: &App, pending: &[Pending]) -> Reply<()> {
     }
     let text = serde_json::to_string_pretty(pending).map_err(|e| e.to_string())?;
     let tmp = app.dir.join("name-registration.json.tmp");
-    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, file(app))).map_err(|e| format!("The registration could not be saved, so it was not started: {e}"))
+    // This holds the secret a reservation is opened with, and the reservation is sent as soon as this returns. So it
+    // is on the disk before it returns, and not only handed to the system to write when it gets round to it: the
+    // contents first, then the new file in the old one's place, then the folder that says which file has the name.
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut out = std::fs::File::create(&tmp)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+        std::fs::rename(&tmp, file(app))?;
+        eonproof::wallet::sync_folder_of(&file(app))
+    };
+    write().map_err(|e| format!("The registration could not be saved, so it was not started: {e}"))
 }
 
 /// Whether a saved registration is the open account's on this network.

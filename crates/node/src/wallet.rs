@@ -134,6 +134,23 @@ pub struct WalletInfo {
     pub address_matches_key: bool,
 }
 
+/// Makes a file's place in its folder last through a power cut. Syncing a
+/// file keeps what is in it; that the folder lists it, under that name, is
+/// kept by syncing the folder. Without this a file just made, or just renamed
+/// into place, can be gone when the computer comes back, however carefully
+/// its contents were written. Nothing to do on Windows, where a folder cannot
+/// be opened to be synced.
+pub fn sync_folder_of(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        std::fs::File::open(folder)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Bytes from the system's random number generator.
 pub fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut out = [0u8; N];
@@ -228,7 +245,8 @@ impl Wallet {
             std::io::ErrorKind::AlreadyExists => format!("{} already exists; refusing to overwrite a wallet", path.display()),
             _ => format!("cannot create {}: {e}", path.display()),
         })?;
-        file.write_all(json.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+        // The key, and then the fact that the file is there: an address may be given out the moment this returns.
+        file.write_all(json.as_bytes()).and_then(|_| file.sync_all()).and_then(|_| sync_folder_of(path)).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
     fn read(path: &Path) -> Result<(Keystore, WalletInfo), String> {
@@ -312,6 +330,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("w.json")
+    }
+
+    #[test]
+    fn the_folder_of_a_file_is_found_wherever_the_file_is_named_from() {
+        // In a folder, and named with no folder at all (the working directory): both are synced without complaint.
+        sync_folder_of(&temp("folder")).unwrap();
+        sync_folder_of(Path::new("w.json")).unwrap();
+        // A folder that is not there is an error, not a silent success.
+        #[cfg(unix)]
+        assert!(sync_folder_of(&temp("folder").with_file_name("gone").join("w.json")).is_err());
     }
 
     #[test]

@@ -209,7 +209,7 @@ pub fn save_account(path: &Path, password: &str, iterations: u32, entropy: &[u8;
         std::io::ErrorKind::AlreadyExists => format!("{} already exists; refusing to overwrite it", path.display()),
         _ => format!("cannot create {}: {e}", path.display()),
     })?;
-    out.write_all(json.as_bytes()).and_then(|_| out.sync_all()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    out.write_all(json.as_bytes()).and_then(|_| out.sync_all()).and_then(|_| crate::wallet::sync_folder_of(path)).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// Decrypts a master secret. `address` must be the account the file was
