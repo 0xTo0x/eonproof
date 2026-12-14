@@ -1562,14 +1562,27 @@ fn a_shared_payment_that_opens_an_account_counts_what_that_costs() {
 
     // What does fit is signed, sent and taken by the chain, charge and all.
     let prepared = shared_prepare_impl(&a, "Treasury".into(), friend.to_string(), "8".into(), String::new()).unwrap();
+    // Every holder is shown the charge: the one who prepares, one who reads the text passed on, and each who signs.
+    assert_eq!(prepared.opens_account.as_deref(), Some("1"));
     overview_impl(&b).unwrap();
+    assert_eq!(request_view_impl(&b, prepared.text.clone()).unwrap().opens_account.as_deref(), Some("1"));
     let once = request_sign_impl(&a, prepared.text, PASSWORD.into()).unwrap();
+    assert_eq!(once.opens_account.as_deref(), Some("1"));
     let twice = request_sign_impl(&b, once.text, PASSWORD.into()).unwrap();
     assert!(twice.complete);
-    request_send_impl(&b, twice.text).unwrap();
+    assert_eq!(twice.opens_account.as_deref(), Some("1"));
+    // A payment that opens nothing shows none.
+    let to_itself = shared_prepare_impl(&a, "Treasury".into(), shared.to_string(), "1".into(), String::new()).unwrap();
+    assert!(to_itself.opens_account.is_none());
+    request_send_impl(&b, twice.text.clone()).unwrap();
     wait_for("the payment to be mined", || node.handle.account(friend).unwrap().balance == 8 * COIN);
     assert!(node.handle.account(shared).unwrap().balance < COIN, "the charge was taken as well as the payment and its fee");
+    // Once the recipient has an account, the same text read again shows no charge: it is the node's answer, not the text's.
+    assert!(request_view_impl(&b, twice.text.clone()).unwrap().opens_account.is_none());
+    // A holder with no node to ask can still read the text; the charge is then not shown.
     node.handle.stop();
+    wait_for("the node to stop answering", || client::call(node.rpc, "GET", "/status", "").is_err());
+    assert!(request_view_impl(&b, twice.text).unwrap().opens_account.is_none());
 }
 
 /// Paying an address that has never held coins costs extra, once: the quote

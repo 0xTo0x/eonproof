@@ -150,6 +150,8 @@ export type SigningRequest = {
   memo: string | null;
   new_key: string | null;
   fee: string;
+  /** What the chain takes on top to open the recipient's account, as the node says now; null if nothing, or if no node could be asked. */
+  opens_account: string | null;
   number: number;
   needed: number;
   signed: number;

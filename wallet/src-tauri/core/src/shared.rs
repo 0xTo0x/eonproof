@@ -234,6 +234,10 @@ pub struct RequestView {
     /// For a change of key: what the account would answer to afterwards.
     pub(crate) new_key: Option<String>,
     pub(crate) fee: String,
+    /// For a payment to an address that has never held coins: what the chain takes from the account on top of the
+    /// amount and the fee to open the recipient's account. It is not in the text that is signed. It is what the
+    /// node says now, and is absent when there is no charge or when no node could be asked.
+    pub(crate) opens_account: Option<String>,
     /// The account's transactions are numbered; this is the number of this one.
     pub(crate) number: u64,
     pub(crate) needed: usize,
@@ -265,7 +269,18 @@ fn same_network(inner: &Inner, request: &Request) -> Reply<()> {
     }
 }
 
-fn describe(app: &App, request: &Request, mine: &[String], me: &Address) -> Reply<RequestView> {
+/// What the chain would take to open the recipient's account if this request were sent now; zero if it is not a
+/// payment, if the recipient has an account, or if the node cannot be asked. A holder can read and sign a request
+/// with no node at hand, so a node that does not answer is not a failure here.
+fn charge_now(node: Option<SocketAddr>, request: &Request) -> u64 {
+    let (Some(node), Ok((body, _))) = (node, request.parts()) else { return 0 };
+    match &body.action {
+        TxAction::Transfer { to, .. } => client::opening_charge(node, &body.from, to).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+fn describe(app: &App, request: &Request, mine: &[String], me: &Address, charge: u64) -> Reply<RequestView> {
     let (body, key) = request.parts()?;
     let needed = key.as_multi().map_or(1, MultiKey::threshold);
     let signed_at: Vec<usize> = request.signatures.iter().map(|part| part.position).collect();
@@ -298,6 +313,7 @@ fn describe(app: &App, request: &Request, mine: &[String], me: &Address) -> Repl
         memo,
         new_key,
         fee: format_coins(body.fee),
+        opens_account: (charge > 0).then(|| format_coins(charge)),
         number: body.nonce,
         needed,
         signed: holders.iter().filter(|h| h.signed).count(),
@@ -383,7 +399,7 @@ pub fn shared_prepare_impl(app: &App, name: String, to: String, amount: String, 
         });
     }
     let prefix = status["address_prefix"].as_str().unwrap_or(ADDRESS_PREFIX);
-    describe(app, &Request::new(&genesis, prefix, &body, &key, reveal), &mine, &me)
+    describe(app, &Request::new(&genesis, prefix, &body, &key, reveal), &mine, &me, charge)
 }
 
 /// Reads a transaction someone passed on, and says what signing it would approve.
@@ -393,8 +409,9 @@ pub fn request_view_impl(app: &App, text: String) -> Reply<RequestView> {
     same_network(&inner, &request)?;
     let mine = my_keys(inner.unlocked()?)?;
     let me = inner.unlocked()?.address;
+    let node = inner.node().ok();
     drop(inner);
-    describe(app, &request, &mine, &me)
+    describe(app, &request, &mine, &me, charge_now(node, &request))
 }
 
 /// Adds the open wallet's signature, for its password. Signing approves
@@ -421,8 +438,9 @@ pub fn request_sign_impl(app: &App, text: String, password: String) -> Reply<Req
     if (request.signatures.len(), request.proofs.len()) == before {
         return Err("This wallet has already signed this transaction. Pass it on to the next holder.".into());
     }
+    let node = inner.node().ok();
     drop(inner);
-    describe(app, &request, &mine, &me)
+    describe(app, &request, &mine, &me, charge_now(node, &request))
 }
 
 /// Sends a transaction that has every signature it needs.
