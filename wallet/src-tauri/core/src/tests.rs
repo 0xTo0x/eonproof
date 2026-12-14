@@ -1139,6 +1139,7 @@ fn a_shared_account_pays_once_enough_of_its_holders_have_signed() {
     assert_eq!((prepared.kind, prepared.needed, prepared.signed, prepared.complete, prepared.can_sign), ("payment", 2, 0, false, true));
     assert_eq!((prepared.to.as_deref(), prepared.amount.as_deref(), prepared.memo.as_deref()), (Some(friend.to_string().as_str()), Some("5"), Some("rent")));
     assert_eq!(prepared.from_name.as_deref(), Some("Treasury"));
+    assert!(!prepared.own, "a shared account this wallet holds a key of is not its own account");
     assert!(request_send_impl(a, prepared.text.clone()).unwrap_err().contains("Not ready"));
 
     // B has not spoken to the node yet, so it knows no network and signs nothing.
@@ -1182,6 +1183,42 @@ fn a_shared_account_pays_once_enough_of_its_holders_have_signed() {
     for app in &apps {
         let _ = std::fs::remove_dir_all(&app.dir);
     }
+}
+
+/// A transaction to sign need not be from a shared account. One written for the open wallet's own account is signed
+/// by this wallet alone and is then complete, so what the holder is shown says whose account it is.
+#[test]
+fn a_transaction_to_sign_from_the_wallets_own_account_is_shown_as_its_own() {
+    let app = temp_app("request-own");
+    let created = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    let me = Address::parse(&created.address).unwrap();
+    let node = start_node(909_044, vec![(me, 50 * COIN)]);
+    set_settings_impl(&app, node.rpc.to_string(), String::new(), false, false).unwrap();
+    overview_impl(&app).unwrap();
+
+    // Written by somebody else, who knows this wallet's public key and passes the text on "for a signature".
+    let key: eonproof_core::sig::AccountKey = app.lock().unwrap().unlocked().unwrap().keys[0].key.public_key().unwrap().into();
+    let status = client::call(node.rpc, "GET", "/status", "").unwrap();
+    let thief = Address([0x48; 32]);
+    let body = eonproof_core::tx::TxBody {
+        chain_id: 909_044,
+        from: me,
+        nonce: 0,
+        fee: COIN / 100,
+        valid_until: client::valid_until_after(&status, client::VALID_FOR_SECS_PREPARED),
+        action: eonproof_core::tx::TxAction::Transfer { to: thief, amount: 40 * COIN, memo: Vec::new() },
+    };
+    let request = eonproof::offline::Request::new(status["genesis"].as_str().unwrap(), "ep", &body, &key, true);
+    let text = serde_json::to_string(&request).unwrap();
+
+    let seen = request_view_impl(&app, text.clone()).unwrap();
+    assert_eq!((seen.kind, seen.from.as_str(), seen.from_name.as_deref(), seen.needed, seen.can_sign), ("payment", created.address.as_str(), None, 1, true));
+    assert!(seen.own, "it spends from this wallet's own account");
+    // One signature, this wallet's, and anyone holding the text can send it.
+    let signed = request_sign_impl(&app, text, PASSWORD.into()).unwrap();
+    assert!(signed.own && signed.complete);
+
+    node.handle.stop();
 }
 
 /// What a node holds waiting, as (id, fee) by sender number.

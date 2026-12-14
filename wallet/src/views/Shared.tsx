@@ -429,10 +429,14 @@ function Request({
     </div>
   );
   const missing = request.needed - request.signed;
+  // Said from what the transaction is, and whose account it is from: a text passed on "to sign" can as well be
+  // written for this wallet's own account, and it can be something other than a payment or a change of keys.
+  const whose = request.own ? "this wallet's own account" : "a shared account";
+  const title = request.kind === "payment" ? `Payment from ${whose}` : request.kind === "key_change" ? `Change of the keys of ${whose}` : `A name, from ${whose}`;
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-bold">{request.kind === "payment" ? "Payment from a shared account" : "Change of a shared account's keys"}</h1>
+        <h1 className="font-display text-2xl font-bold">{title}</h1>
         <p className="mt-1 text-slate">
           {request.complete
             ? "It has every signature it needs. Sending cannot be undone."
@@ -446,7 +450,12 @@ function Request({
             <>
               {request.from_name && <span className="mb-1 block font-semibold">{request.from_name}</span>}
               <AddressBlock address={request.from} size="text-xs" />
-              {!request.from_name && <span className="mt-1 block text-amber">This account is not saved in this wallet. Sign only if you know it.</span>}
+              {request.own && (
+                <span className="mt-1 block text-amber">
+                  This is this wallet's own account, not a shared one. Nobody else has to sign: once you have, whoever holds this text can send it.
+                </span>
+              )}
+              {!request.own && !request.from_name && <span className="mt-1 block text-amber">This account is not saved in this wallet. Sign only if you know it.</span>}
             </>,
           )}
           {request.to && row("To", <AddressBlock address={request.to} />)}
