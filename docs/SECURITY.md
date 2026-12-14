@@ -309,10 +309,11 @@ It also noted, rightly, that the history is short and the work of one
 account, that releases are not signed, that there is no bounty, and that
 mining on the testnet is concentrated in a few addresses.
 
-### Reports from outside the project
+### Reports from a contributor to the project
 
-The first findings from someone outside the project, all from
-[0xTo0x](https://github.com/0xTo0x) in December 2026, each with its fix:
+Findings from [0xTo0x](https://github.com/0xTo0x), a contributor who works
+with the project, in December 2026, each with its fix. This is part of the
+project's own review and is not review from outside it:
 
 | # | Severity | Finding | Resolution |
 |---|---|---|---|
