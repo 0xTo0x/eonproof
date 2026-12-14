@@ -599,6 +599,43 @@ fn the_built_in_node_joins_the_public_testnet_without_opening_a_port() {
     node.stop();
 }
 
+/// A start of the built-in node that was called off, and another begun before the first came to anything, is not
+/// taken for the second when it does: the wallet waits for the start its settings asked for last.
+#[test]
+fn a_start_of_the_built_in_node_that_was_called_off_is_not_taken_for_the_next() {
+    let app = temp_app("builtin-starts");
+    let state = |app: &App| match &app.lock().unwrap().builtin {
+        BuiltIn::Off => "off".to_string(),
+        BuiltIn::Starting => "starting".to_string(),
+        BuiltIn::Failed(problem) => problem.clone(),
+        BuiltIn::Running(_) | BuiltIn::Light(_) => "running".to_string(),
+    };
+    // What `start_builtin` does before its thread has anything to say, twice over with a `stop_builtin` between:
+    // the settings were changed while the first start was still under way.
+    let begin = |app: &App| {
+        let mut inner = app.lock().unwrap();
+        inner.builtin = BuiltIn::Starting;
+        inner.builtin_start += 1;
+        inner.builtin_start
+    };
+    let first = begin(&app);
+    stop_builtin(&app);
+    assert_eq!(state(&app), "off");
+    let second = begin(&app);
+
+    // The first start comes to an end now. It is not the one waited for.
+    started(&app.inner, first, Err("the first start failed".into()));
+    assert_eq!(state(&app), "starting");
+    started(&app.inner, second, Err("the second start failed".into()));
+    assert_eq!(state(&app), "the second start failed");
+
+    // One that ends after the node was turned off changes nothing, as before.
+    let third = begin(&app);
+    stop_builtin(&app);
+    started(&app.inner, third, Err("the third start failed".into()));
+    assert_eq!(state(&app), "off");
+}
+
 #[test]
 fn explorer_links_go_only_to_the_networks_own_explorer() {
     let app = temp_app("explorer-links");

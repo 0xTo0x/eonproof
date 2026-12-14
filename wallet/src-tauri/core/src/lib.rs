@@ -229,6 +229,9 @@ pub struct Inner {
     settings: Settings,
     unlocked: Option<Unlocked>,
     builtin: BuiltIn,
+    /// Which start of the built-in node is under way, counted from 1. A start that finishes after it was called off
+    /// and another begun is told from the present one by this.
+    builtin_start: u64,
     /// Set while mining. Mining goes on when the wallet locks: it needs the address, not the key.
     mining: Option<mining::Mining>,
     /// A wallet that only ever runs in light mode (a phone): the settings cannot say otherwise.
@@ -237,7 +240,7 @@ pub struct Inner {
 
 impl Inner {
     fn new(settings: Settings) -> Inner {
-        Inner { settings, unlocked: None, builtin: BuiltIn::Off, mining: None, light_only: false }
+        Inner { settings, unlocked: None, builtin: BuiltIn::Off, builtin_start: 0, mining: None, light_only: false }
     }
 }
 
@@ -1011,13 +1014,14 @@ pub fn set_light_servers_impl(app: &App, servers: Vec<String>) -> Reply<Settings
 /// Starts the node inside the wallet, if it should run and is not running.
 /// Returns at once; the node comes up in the background.
 pub fn start_builtin(app: &App) {
-    let (network, light, servers) = {
+    let (network, light, servers, start) = {
         let Ok(mut inner) = app.lock() else { return };
         if !inner.settings.builtin_node || matches!(inner.builtin, BuiltIn::Starting | BuiltIn::Running(_) | BuiltIn::Light(_)) {
             return;
         }
         inner.builtin = BuiltIn::Starting;
-        (inner.settings.network.clone(), inner.settings.light, inner.settings.light_servers.clone())
+        inner.builtin_start += 1;
+        (inner.settings.network.clone(), inner.settings.light, inner.settings.light_servers.clone(), inner.builtin_start)
     };
     let (shared, dir) = (app.inner.clone(), app.dir.clone());
     let begin = move || {
@@ -1033,26 +1037,34 @@ pub fn start_builtin(app: &App) {
                          Turn the built-in node off in Settings and give the address of your own node."
                 .into()),
         };
-        let Ok(mut inner) = shared.lock() else { return };
-        match (matches!(inner.builtin, BuiltIn::Starting), outcome) {
-            (true, Ok(node)) => inner.builtin = node,
-            (true, Err(problem)) => inner.builtin = BuiltIn::Failed(problem),
-            // Turned off while it was starting.
-            (false, Ok(node)) => {
-                drop(inner);
-                match node {
-                    BuiltIn::Running(node) => node.stop(),
-                    BuiltIn::Light(light) => light.stop(),
-                    _ => {}
-                }
-            }
-            (false, Err(_)) => {}
-        }
+        started(&shared, start, outcome);
     };
     if std::thread::Builder::new().name("built-in node".into()).spawn(begin).is_err() {
         if let Ok(mut inner) = app.lock() {
             inner.builtin = BuiltIn::Failed("The built-in node could not start.".into());
         }
+    }
+}
+
+/// Takes in what start number `start` of the built-in node came to. It is kept only if that start is still the one
+/// waited for. One called off since, whether or not another was begun after it, is stopped and forgotten: it was
+/// begun under settings that have changed (full or light, which network, which servers), and the wallet would
+/// otherwise run a node its settings do not describe and stop the one they do.
+fn started(shared: &Mutex<Inner>, start: u64, outcome: Result<BuiltIn, String>) {
+    let Ok(mut inner) = shared.lock() else { return };
+    match (matches!(inner.builtin, BuiltIn::Starting) && inner.builtin_start == start, outcome) {
+        (true, Ok(node)) => inner.builtin = node,
+        (true, Err(problem)) => inner.builtin = BuiltIn::Failed(problem),
+        // Turned off, or started again, while it was starting.
+        (false, Ok(node)) => {
+            drop(inner);
+            match node {
+                BuiltIn::Running(node) => node.stop(),
+                BuiltIn::Light(light) => light.stop(),
+                _ => {}
+            }
+        }
+        (false, Err(_)) => {}
     }
 }
 
