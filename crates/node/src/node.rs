@@ -640,7 +640,7 @@ const LOCK_FILE: &str = "lock";
 ///
 /// The lock is the operating system's and goes when the node's process does, however it ends: a file left behind
 /// by a node that was killed does not keep the next one out. Where the folder cannot be locked at all (some network
-/// file systems), the node starts without, as it did before there was a lock.
+/// file systems), the node starts without, as it did before there was a lock, and says so.
 fn lock_data_dir(dir: &Path) -> io::Result<Option<std::fs::File>> {
     let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(LOCK_FILE))?;
     match file.try_lock() {
@@ -649,7 +649,13 @@ fn lock_data_dir(dir: &Path) -> io::Result<Option<std::fs::File>> {
             io::ErrorKind::ResourceBusy,
             format!("the data folder {} is in use by another node that is running; two nodes cannot share one folder", dir.display()),
         )),
-        Err(std::fs::TryLockError::Error(_)) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => {
+            eprintln!(
+                "warning: could not lock the data folder {} ({e}); starting without a lock, so nothing keeps a second node off this folder",
+                dir.display()
+            );
+            Ok(None)
+        }
     }
 }
 
