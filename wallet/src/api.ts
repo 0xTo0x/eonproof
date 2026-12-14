@@ -140,8 +140,10 @@ export type SharedStatus = { balance: string; pending: number; opens_at: number;
 export type SigningRequest = {
   /** The request itself: the text to pass on. */
   text: string;
-  kind: "payment" | "key_change";
+  kind: "payment" | "key_change" | "name";
   from: string;
+  /** True if it is from the open wallet's own account, not a shared one: this wallet's signature alone completes it. */
+  own: boolean;
   from_name: string | null;
   to: string | null;
   amount: string | null;

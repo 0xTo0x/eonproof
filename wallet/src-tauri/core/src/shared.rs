@@ -220,9 +220,12 @@ pub fn shared_status_impl(app: &App, name: String) -> Reply<SharedStatus> {
 pub struct RequestView {
     /// The request itself: the text to pass on.
     pub(crate) text: String,
-    /// "payment" or "key_change".
+    /// "payment", "key_change" or "name".
     pub(crate) kind: &'static str,
     pub(crate) from: String,
+    /// True if it is from the open wallet's own account and not from a shared one. Nobody else's signature is
+    /// then needed: this wallet's makes it complete, and whoever holds the signed text can send it.
+    pub(crate) own: bool,
     /// The shared account's name on this device, if it is saved here.
     pub(crate) from_name: Option<String>,
     pub(crate) to: Option<String>,
@@ -262,7 +265,7 @@ fn same_network(inner: &Inner, request: &Request) -> Reply<()> {
     }
 }
 
-fn describe(app: &App, request: &Request, mine: &[String]) -> Reply<RequestView> {
+fn describe(app: &App, request: &Request, mine: &[String], me: &Address) -> Reply<RequestView> {
     let (body, key) = request.parts()?;
     let needed = key.as_multi().map_or(1, MultiKey::threshold);
     let signed_at: Vec<usize> = request.signatures.iter().map(|part| part.position).collect();
@@ -288,6 +291,7 @@ fn describe(app: &App, request: &Request, mine: &[String]) -> Reply<RequestView>
         text: serde_json::to_string_pretty(request).map_err(|e| e.to_string())?,
         kind,
         from: address,
+        own: body.from == *me,
         from_name,
         to,
         amount,
@@ -330,6 +334,7 @@ pub fn shared_prepare_impl(app: &App, name: String, to: String, amount: String, 
 
     let mut inner = app.lock()?;
     let mine = my_keys(inner.unlocked()?)?;
+    let me = inner.unlocked()?.address;
     inner.unlocked()?.last_activity = Instant::now();
     let node = inner.node()?;
     let status = client::call(node, "GET", "/status", "")?;
@@ -365,7 +370,7 @@ pub fn shared_prepare_impl(app: &App, name: String, to: String, amount: String, 
         ));
     }
     let prefix = status["address_prefix"].as_str().unwrap_or(ADDRESS_PREFIX);
-    describe(app, &Request::new(&genesis, prefix, &body, &key, reveal), &mine)
+    describe(app, &Request::new(&genesis, prefix, &body, &key, reveal), &mine, &me)
 }
 
 /// Reads a transaction someone passed on, and says what signing it would approve.
@@ -374,8 +379,9 @@ pub fn request_view_impl(app: &App, text: String) -> Reply<RequestView> {
     let mut inner = app.lock()?;
     same_network(&inner, &request)?;
     let mine = my_keys(inner.unlocked()?)?;
+    let me = inner.unlocked()?.address;
     drop(inner);
-    describe(app, &request, &mine)
+    describe(app, &request, &mine, &me)
 }
 
 /// Adds the open wallet's signature, for its password. Signing approves
@@ -390,6 +396,7 @@ pub fn request_sign_impl(app: &App, text: String, password: String) -> Reply<Req
     let unlocked = inner.unlocked()?;
     unlocked.last_activity = Instant::now();
     let mine = my_keys(unlocked)?;
+    let me = unlocked.address;
     let before = (request.signatures.len(), request.proofs.len());
     let mut held = false;
     for wallet in &unlocked.keys {
@@ -402,7 +409,7 @@ pub fn request_sign_impl(app: &App, text: String, password: String) -> Reply<Req
         return Err("This wallet has already signed this transaction. Pass it on to the next holder.".into());
     }
     drop(inner);
-    describe(app, &request, &mine)
+    describe(app, &request, &mine, &me)
 }
 
 /// Sends a transaction that has every signature it needs.
