@@ -277,6 +277,8 @@ impl Inner {
 pub struct App {
     dir: PathBuf,
     inner: Arc<Mutex<Inner>>,
+    /// Held by whichever start or stop of the built-in node is at work on the wallet's data folder; see `start_in_turn`.
+    builtin_turn: Arc<Mutex<()>>,
 }
 
 pub type Reply<T> = Result<T, String>;
@@ -922,7 +924,7 @@ fn search_round(app: &App, password: &str, beside: &str, master: &Entropy, last_
 /// wallet locks.
 fn search_in_background(app: &App, password: Zeroizing<String>, beside: String) {
     let Some(master) = app.lock().ok().and_then(|inner| inner.unlocked.as_ref().and_then(|u| u.master.clone())) else { return };
-    let app = App { dir: app.dir.clone(), inner: app.inner.clone() };
+    let app = App { dir: app.dir.clone(), inner: app.inner.clone(), builtin_turn: app.builtin_turn.clone() };
     let _ = std::thread::Builder::new().name("account search".into()).spawn(move || {
         let started = Instant::now();
         let mut last_height = None;
@@ -1069,26 +1071,42 @@ pub fn start_builtin(app: &App) {
         inner.builtin_start += 1;
         (inner.settings.network.clone(), inner.settings.light, inner.settings.light_servers.clone(), inner.builtin_start)
     };
-    let (shared, dir) = (app.inner.clone(), app.dir.clone());
-    let begin = move || {
+    let (shared, turn, dir) = (app.inner.clone(), app.builtin_turn.clone(), app.dir.clone());
+    let open = move || {
         // The network this wallet has been using; a new wallet starts on the first one known.
         let known = match &network {
             None => networks::KNOWN.first(),
             Some(pinned) => networks::by_identity(&pinned.genesis, pinned.chain_id),
         };
-        let outcome = match known {
+        match known {
             Some(known) if light => light::start(&dir, known, &servers).map(BuiltIn::Light),
             Some(known) => mining::Embedded::start(&dir, known).map(BuiltIn::Running),
             None => Err("This wallet has been using a private network, which the built-in node cannot join. \
                          Turn the built-in node off in Settings and give the address of your own node."
                 .into()),
-        };
-        started(&shared, start, outcome);
+        }
     };
+    let begin = move || start_in_turn(&turn, &shared, start, open);
     if std::thread::Builder::new().name("built-in node".into()).spawn(begin).is_err() {
         if let Ok(mut inner) = app.lock() {
             inner.builtin = BuiltIn::Failed("The built-in node could not start.".into());
         }
+    }
+}
+
+/// Runs start number `start` of the built-in node when no other start is at work, and only if it is still the one
+/// waited for by then.
+///
+/// A start called off while it is under way goes on until it has opened its node, which is then stopped (`started`).
+/// Until that is done the next start waits: begun at once it would open the same data folder, which the node
+/// refuses while another holds it, so the start that is wanted would fail because of the one that is not. And a
+/// start called off while it waited opens nothing.
+fn start_in_turn(turn: &Mutex<()>, shared: &Mutex<Inner>, start: u64, open: impl FnOnce() -> Result<BuiltIn, String>) {
+    // The turn guards nothing but the order, so one left by a thread that died is as good as any.
+    let _turn = turn.lock().unwrap_or_else(|left| left.into_inner());
+    let wanted = shared.lock().is_ok_and(|inner| matches!(inner.builtin, BuiltIn::Starting) && inner.builtin_start == start);
+    if wanted {
+        started(shared, start, open());
     }
 }
 
@@ -1122,10 +1140,16 @@ pub fn stop_builtin(app: &App) {
     if let Some(mining) = mining {
         mining.stop();
     }
-    match node {
-        BuiltIn::Running(node) => node.stop(),
-        BuiltIn::Light(light) => light.stop(),
-        _ => {}
+    // A node that was running is stopped in its turn, so that a start begun meanwhile does not open the folder
+    // before this one has let go of it. A start under way is not waited for: it finds out for itself that it
+    // was called off.
+    if matches!(node, BuiltIn::Running(_) | BuiltIn::Light(_)) {
+        let _turn = app.builtin_turn.lock().unwrap_or_else(|left| left.into_inner());
+        match node {
+            BuiltIn::Running(node) => node.stop(),
+            BuiltIn::Light(light) => light.stop(),
+            _ => {}
+        }
     }
 }
 
@@ -1979,7 +2003,7 @@ impl App {
         if let Some(network) = &settings.network {
             show_addresses_for(&network.genesis, network.chain_id, None);
         }
-        let app = App { dir, inner: Arc::new(Mutex::new(Inner { light_only, ..Inner::new(settings) })) };
+        let app = App { dir, inner: Arc::new(Mutex::new(Inner { light_only, ..Inner::new(settings) })), builtin_turn: Arc::default() };
         lock_when_idle(Arc::downgrade(&app.inner));
         start_builtin(&app);
         Ok(app)
