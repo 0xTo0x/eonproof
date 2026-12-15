@@ -318,14 +318,15 @@ pub fn run() {
         .setup(|app| {
             let wallet = App::open(app.path().app_data_dir()?)?;
             // The window asks every few seconds whether the wallet is open. When the wallet locks itself the window is
-            // told at once, so that it does not go on showing the balance until it next asks.
+            // told at once, so that it does not go on showing the balance until it next asks. Without the thread it still
+            // finds out when it asks, so failing to start one does not stop the wallet from opening.
             let locked = wallet.tells_when_locked()?;
             let window = app.handle().clone();
-            std::thread::Builder::new().name("lock notices".into()).spawn(move || {
+            let _ = std::thread::Builder::new().name("lock notices".into()).spawn(move || {
                 for () in locked {
                     let _ = window.emit("wallet-locked", ());
                 }
-            })?;
+            });
             app.manage(wallet);
             Ok(())
         })
