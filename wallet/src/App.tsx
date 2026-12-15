@@ -40,11 +40,19 @@ export default function App() {
     }
   }, []);
 
-  // Ask the trusted side whether a wallet is open. It enforces the idle lock.
+  // Ask the trusted side whether a wallet is open. It enforces the idle lock, and says when it has locked the wallet,
+  // so that what was open is not shown until the next time of asking.
   useEffect(() => {
+    // Two checks can be under way at once and be answered out of order. An answer to an earlier one than the last
+    // answer taken is dropped, or a wallet that has just locked itself would be shown open again.
+    let asked = 0;
+    let taken = 0;
     const check = async () => {
       if (settingUp.current) return;
+      const turn = ++asked;
       const current = await api.session().catch(() => null);
+      if (turn < taken) return;
+      taken = turn;
       if (!current && wasOpen.current) {
         setAutoLocked(true);
         setAccounts(false);
@@ -56,7 +64,11 @@ export default function App() {
     };
     check();
     const timer = setInterval(check, 5000);
-    return () => clearInterval(timer);
+    const stopListening = api.onLocked(check);
+    return () => {
+      clearInterval(timer);
+      stopListening();
+    };
   }, []);
 
   // While a wallet is open, keep its balance current.

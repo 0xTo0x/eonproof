@@ -41,7 +41,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use zeroize::Zeroizing;
 
@@ -266,11 +266,13 @@ pub struct Inner {
     mining: Option<mining::Mining>,
     /// A wallet that only ever runs in light mode (a phone): the settings cannot say otherwise.
     light_only: bool,
+    /// Where to say that the wallet has locked itself; see `App::tells_when_locked`.
+    tell_locked: Option<mpsc::Sender<()>>,
 }
 
 impl Inner {
     fn new(settings: Settings) -> Inner {
-        Inner { settings, unlocked: None, builtin: BuiltIn::Off, builtin_start: 0, mining: None, light_only: false }
+        Inner { settings, unlocked: None, builtin: BuiltIn::Off, builtin_start: 0, mining: None, light_only: false, tell_locked: None }
     }
 }
 
@@ -284,6 +286,15 @@ pub struct App {
 pub type Reply<T> = Result<T, String>;
 
 impl App {
+    /// Gives a message each time the wallet locks itself for want of activity, so that a window can stop showing what
+    /// was open without having to ask. Not for a lock the user asked for: whoever asked knows. One listener at a time,
+    /// the last to call this; the messages end when the wallet's state is gone.
+    pub fn tells_when_locked(&self) -> Reply<mpsc::Receiver<()>> {
+        let (tell, told) = mpsc::channel();
+        self.lock()?.tell_locked = Some(tell);
+        Ok(told)
+    }
+
     fn lock(&self) -> Reply<std::sync::MutexGuard<'_, Inner>> {
         self.inner.lock().map_err(|_| "internal error: wallet state is unavailable".to_string())
     }
@@ -359,6 +370,10 @@ impl Inner {
     fn expire(&mut self) {
         if self.unlocked.as_ref().is_some_and(|u| u.last_activity.idle() >= AUTO_LOCK) {
             self.unlocked = None;
+            // Sending never waits, so whoever listens cannot hold up the lock. If nobody does any more, there is nobody to tell.
+            if let Some(tell) = &self.tell_locked {
+                let _ = tell.send(());
+            }
         }
     }
 

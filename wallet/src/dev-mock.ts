@@ -239,4 +239,4 @@ mockIPC(async (command, args) => {
       return { outcome: "sent", id: (a.cancel ? "f7" : "f6").repeat(32), message: null };
   }
   throw `unknown command ${command}`;
-});
+}, { shouldMockEvents: true });
