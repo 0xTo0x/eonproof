@@ -612,15 +612,22 @@ mod tests {
     /// Closing the oldest connection frees its place, not the thread answering it: a request the node is slow to
     /// answer keeps its thread until the answer comes. However many connections arrive meanwhile, the threads at
     /// work stay within a limit, and the server answers again once they are done.
+    ///
+    /// The slow requests are held until the test lets them go, and each step waits for the one before it to have
+    /// happened, so the outcome does not depend on how fast the machine is.
     #[test]
     fn requests_being_answered_are_bounded_however_many_connections_arrive() {
+        const PATIENCE: Duration = Duration::from_secs(60);
         let (at_work, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let let_go = Arc::new(AtomicBool::new(false));
         let handler: Handler = {
-            let (at_work, most) = (at_work.clone(), most.clone());
+            let (at_work, most, let_go) = (at_work.clone(), most.clone(), let_go.clone());
             Arc::new(move |request| {
                 if request.is_ok_and(|r| r.path == "/slow") {
                     most.fetch_max(at_work.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                    thread::sleep(Duration::from_millis(1500));
+                    while !let_go.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
                     at_work.fetch_sub(1, Ordering::SeqCst);
                 }
                 Reply::json(200, &json!({ "ok": true }))
@@ -630,23 +637,46 @@ mod tests {
         let (addr, server) = serve_http(([127, 0, 0, 1], 0).into(), stop.clone(), 1024, "http-test", handler).unwrap();
         let ask = |path: &str| {
             let mut stream = TcpStream::connect(addr).unwrap();
-            stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).unwrap();
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
+            // The server may have closed it already; what is read from it says so.
+            let _ = stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes());
             stream
         };
-        // Many times the connection limit, each a whole request that takes a while to answer.
-        let asked: Vec<TcpStream> = (0..10 * MAX_CONNECTIONS).map(|_| { thread::sleep(Duration::from_millis(2)); ask("/slow") }).collect();
-        thread::sleep(Duration::from_millis(400));
-        let most = most.load(Ordering::SeqCst);
-        assert!(most >= MAX_CONNECTIONS, "the test did not load the server: {most}");
-        assert!(most <= MAX_AT_WORK, "{most} requests were being answered at once");
-        drop(asked);
+        // As many at a time as may be open, so that a connection closed to make room is always one whose request is
+        // already being answered, until every thread there may be is at work.
+        let mut asked: Vec<TcpStream> = Vec::new();
+        while asked.len() < MAX_AT_WORK {
+            asked.extend((0..MAX_CONNECTIONS).map(|_| ask("/slow")));
+            let start = Instant::now();
+            while at_work.load(Ordering::SeqCst) < asked.len() {
+                assert!(start.elapsed() < PATIENCE, "{} of {} requests reached the server", at_work.load(Ordering::SeqCst), asked.len());
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // Those that come after are closed unanswered, and none is taken to be answered.
+        for _ in 0..2 {
+            let over: Vec<TcpStream> = (0..MAX_CONNECTIONS).map(|_| ask("/slow")).collect();
+            for mut stream in over {
+                let closed = match stream.read(&mut [0; 1]) {
+                    Ok(read) => read == 0,
+                    Err(e) => !matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+                };
+                assert!(closed, "a connection over the limit was kept; {} requests were being answered at once", most.load(Ordering::SeqCst));
+            }
+        }
+        assert_eq!(most.load(Ordering::SeqCst), MAX_AT_WORK);
         // When they are done the server answers as before.
-        thread::sleep(Duration::from_millis(1800));
-        let mut reply = String::new();
-        let mut stream = ask("/quick");
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let _ = stream.read_to_string(&mut reply);
-        assert!(reply.starts_with("HTTP/1.1 200"), "{reply:?}");
+        let_go.store(true, Ordering::SeqCst);
+        let start = Instant::now();
+        loop {
+            let mut reply = String::new();
+            let _ = ask("/quick").read_to_string(&mut reply);
+            if reply.starts_with("HTTP/1.1 200") {
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "{reply:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
         stop.store(true, Ordering::SeqCst);
         server.join().unwrap();
     }
