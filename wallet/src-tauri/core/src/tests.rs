@@ -173,6 +173,34 @@ fn the_wallet_locks_itself_without_being_asked_anything() {
 }
 
 #[test]
+fn whoever_listens_is_told_when_the_wallet_locks_itself() {
+    let app = temp_app("told");
+    let told = app.tells_when_locked().unwrap();
+    create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "ml-dsa-65".into()).unwrap();
+    // Nothing to tell while it is open, nor when the user locks it.
+    session_impl(&app).unwrap();
+    lock_wallet_impl(&app).unwrap();
+    session_impl(&app).unwrap();
+    assert_eq!(told.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    // Locked by a check that has nothing to do with the window, it is told, and once only.
+    unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap();
+    asleep_for(&app, AUTO_LOCK + Duration::from_secs(1));
+    lock_when_idle(Arc::downgrade(&app.inner));
+    told.recv_timeout(Duration::from_secs(60)).expect("told that the wallet locked itself");
+    assert!(app.lock().unwrap().unlocked.is_none(), "it is locked by the time it is told");
+    session_impl(&app).unwrap();
+    std::thread::sleep(3 * IDLE_CHECK);
+    assert_eq!(told.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    // With nobody listening any more the wallet locks all the same.
+    drop(told);
+    unlock_impl(&app, "Main".into(), PASSWORD.into()).unwrap();
+    asleep_for(&app, AUTO_LOCK + Duration::from_secs(1));
+    assert!(session_impl(&app).unwrap().is_none());
+}
+
+#[test]
 fn a_payment_is_quoted_sent_confirmed_and_listed() {
     let app = temp_app("payment");
     let me = create_wallet_impl(&app, "Main".into(), PASSWORD.into(), "hybrid-ed25519-ml-dsa-65".into()).unwrap();

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 /** Typed access to the wallet's Rust side. Keys never cross this boundary. */
 
@@ -208,6 +209,13 @@ export const api = {
   /** Removes the open wallet, or with a name another one, which leaves the open wallet as it is. */
   removeWallet: (password: string, name?: string) => invoke<void>("remove_wallet", { password, name: name ?? null }),
   session: () => invoke<Session | null>("session"),
+  /** Calls `then` whenever the wallet has locked itself. Returns what stops it. */
+  onLocked: (then: () => void) => {
+    const stop = listen("wallet-locked", then);
+    // If listening fails, the window still finds out when it next asks for the session.
+    stop.catch(() => {});
+    return () => void stop.then((off) => off()).catch(() => {});
+  },
   activity: () => invoke<void>("activity"),
   getSettings: () => invoke<Settings>("get_settings"),
   setSettings: (node: string, explorer: string, builtinNode: boolean, light: boolean) =>

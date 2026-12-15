@@ -40,7 +40,8 @@ export default function App() {
     }
   }, []);
 
-  // Ask the trusted side whether a wallet is open. It enforces the idle lock.
+  // Ask the trusted side whether a wallet is open. It enforces the idle lock, and says when it has locked the wallet,
+  // so that what was open is not shown until the next time of asking.
   useEffect(() => {
     const check = async () => {
       if (settingUp.current) return;
@@ -56,7 +57,11 @@ export default function App() {
     };
     check();
     const timer = setInterval(check, 5000);
-    return () => clearInterval(timer);
+    const stopListening = api.onLocked(check);
+    return () => {
+      clearInterval(timer);
+      stopListening();
+    };
   }, []);
 
   // While a wallet is open, keep its balance current.

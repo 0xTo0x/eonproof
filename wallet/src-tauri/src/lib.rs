@@ -7,7 +7,7 @@
 
 use eonproof_wallet_core as core;
 use eonproof_wallet_core::*;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 #[tauri::command(async)]
 fn schemes() -> Vec<SchemeInfo> {
@@ -316,7 +316,17 @@ fn change_key(app: State<'_, App>, scheme: String, password: String, fee: String
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            app.manage(App::open(app.path().app_data_dir()?)?);
+            let wallet = App::open(app.path().app_data_dir()?)?;
+            // The window asks every few seconds whether the wallet is open. When the wallet locks itself the window is
+            // told at once, so that it does not go on showing the balance until it next asks.
+            let locked = wallet.tells_when_locked()?;
+            let window = app.handle().clone();
+            std::thread::Builder::new().name("lock notices".into()).spawn(move || {
+                for () in locked {
+                    let _ = window.emit("wallet-locked", ());
+                }
+            })?;
+            app.manage(wallet);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
