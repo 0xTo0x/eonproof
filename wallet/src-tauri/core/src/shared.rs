@@ -351,7 +351,7 @@ pub fn shared_prepare_impl(app: &App, name: String, to: String, amount: String, 
     let mut inner = app.lock()?;
     let mine = my_keys(inner.unlocked()?)?;
     let me = inner.unlocked()?.address;
-    inner.unlocked()?.last_activity = Instant::now();
+    inner.unlocked()?.last_activity = LastActivity::now();
     let node = inner.node()?;
     let status = client::call(node, "GET", "/status", "")?;
     let genesis = status["genesis"].as_str().ok_or("The node did not say which network it is on.")?.to_string();
@@ -424,7 +424,7 @@ pub fn request_sign_impl(app: &App, text: String, password: String) -> Reply<Req
     let name = inner.unlocked()?.name.clone();
     app.open_keys(&name, &password).map_err(|e| format!("{e} Nothing was signed."))?;
     let unlocked = inner.unlocked()?;
-    unlocked.last_activity = Instant::now();
+    unlocked.last_activity = LastActivity::now();
     let mine = my_keys(unlocked)?;
     let me = unlocked.address;
     let before = (request.signatures.len(), request.proofs.len());
@@ -449,7 +449,7 @@ pub fn request_send_impl(app: &App, text: String) -> Reply<Sent> {
     let node = {
         let mut inner = app.lock()?;
         same_network(&inner, &request)?;
-        inner.unlocked()?.last_activity = Instant::now();
+        inner.unlocked()?.last_activity = LastActivity::now();
         inner.node()?
     };
     let tx = request.finish().map_err(|progress| format!("Not ready to send: {progress}."))?;

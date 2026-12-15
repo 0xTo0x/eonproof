@@ -41,12 +41,14 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
 use zeroize::Zeroizing;
 
 /// The wallet locks itself after this long without the user doing anything.
 pub const AUTO_LOCK: Duration = Duration::from_secs(10 * 60);
+/// How often the wallet looks, by itself, whether it has been idle that long.
+const IDLE_CHECK: Duration = Duration::from_secs(1);
 /// How many key numbers a wallet restored from its phrase tries when looking
 /// for the key an account answers to. Each change of key uses one number.
 pub const KEY_SEARCH: u32 = 32;
@@ -154,7 +156,35 @@ pub struct Unlocked {
     found: Vec<String>,
     /// A registered key already searched for in vain, so the search is not repeated on every refresh.
     searched: Option<String>,
-    last_activity: Instant,
+    last_activity: LastActivity,
+}
+
+/// When the user last did something, read off two clocks.
+///
+/// The first only ever goes forwards, but on macOS and Linux it stands still
+/// while the computer is asleep: by it alone, a laptop closed for an hour and
+/// opened again has been idle for no time at all. The second is the time of
+/// day, which goes on through sleep but can be set, forwards or back. The
+/// wallet has been idle for the longer of the two, so setting the clock back
+/// cannot keep it open, and time asleep counts. A clock set forwards (a
+/// correction, a change made by hand) can lock the wallet early; that way
+/// round costs the password once.
+#[derive(Clone, Copy)]
+struct LastActivity {
+    steady: Instant,
+    wall: SystemTime,
+}
+
+impl LastActivity {
+    fn now() -> LastActivity {
+        LastActivity { steady: Instant::now(), wall: SystemTime::now() }
+    }
+
+    fn idle(&self) -> Duration {
+        // A time of day before the one noted means the clock was set back: it says nothing, and the other clock decides.
+        let by_wall = SystemTime::now().duration_since(self.wall).unwrap_or(Duration::ZERO);
+        self.steady.elapsed().max(by_wall)
+    }
 }
 
 impl Unlocked {
@@ -167,7 +197,7 @@ impl Unlocked {
         let digests = keys.iter().map(digest_of).collect::<Reply<Vec<_>>>()?;
         let address = keys.first().ok_or("internal error: wallet without a key")?.address;
         // Offline, assume the newest key: after a completed change it is the right one.
-        Ok(Unlocked { name, address, active: keys.len() - 1, keys, numbers, digests, seed, master, account, kin: HashMap::new(), found: Vec::new(), searched: None, last_activity: Instant::now() })
+        Ok(Unlocked { name, address, active: keys.len() - 1, keys, numbers, digests, seed, master, account, kin: HashMap::new(), found: Vec::new(), searched: None, last_activity: LastActivity::now() })
     }
 
     /// Which key the account answers to, given what the node reports about
@@ -325,7 +355,7 @@ impl Inner {
     /// Locks the wallet if it has been idle too long. Dropping the wallet
     /// wipes the key from memory.
     fn expire(&mut self) {
-        if self.unlocked.as_ref().is_some_and(|u| u.last_activity.elapsed() >= AUTO_LOCK) {
+        if self.unlocked.as_ref().is_some_and(|u| u.last_activity.idle() >= AUTO_LOCK) {
             self.unlocked = None;
         }
     }
@@ -410,7 +440,7 @@ impl Unlocked {
             address: self.address.to_string(),
             scheme: self.keys[self.active].key.scheme().name(),
             has_phrase: self.seed.is_some(),
-            locks_in_secs: AUTO_LOCK.saturating_sub(self.last_activity.elapsed()).as_secs(),
+            locks_in_secs: AUTO_LOCK.saturating_sub(self.last_activity.idle()).as_secs(),
             account: self.account,
         }
     }
@@ -572,7 +602,7 @@ pub fn reveal_phrase_impl(app: &App, password: String) -> Reply<String> {
     let (name, address) = {
         let mut inner = app.lock()?;
         let unlocked = inner.unlocked()?;
-        unlocked.last_activity = Instant::now();
+        unlocked.last_activity = LastActivity::now();
         (unlocked.name.clone(), unlocked.address)
     };
     let path = app.seed_path(&name)?;
@@ -636,7 +666,7 @@ pub fn rename_wallet_impl(app: &App, new_name: String) -> Reply<Session> {
     }
     let unlocked = inner.unlocked()?;
     unlocked.name = new_name;
-    unlocked.last_activity = Instant::now();
+    unlocked.last_activity = LastActivity::now();
     Ok(unlocked.session())
 }
 
@@ -655,7 +685,7 @@ pub fn remove_wallet_impl(app: &App, password: String, name: String) -> Reply<()
     if name == open {
         inner.unlocked = None;
     } else {
-        inner.unlocked()?.last_activity = Instant::now();
+        inner.unlocked()?.last_activity = LastActivity::now();
     }
     // The first key last: while it is there the wallet is still listed, so a failure part-way can be seen and retried.
     for path in files.iter().rev() {
@@ -910,6 +940,22 @@ pub fn lock_wallet_impl(app: &App) -> Reply<()> {
     Ok(())
 }
 
+/// Locks the wallet once it has been idle too long, without waiting to be asked anything. The window asks for the
+/// session every few seconds, which locks it too, but a window that is hidden may be slowed or stopped by the system,
+/// and the key should not stay in memory until it is shown again. Ends when the wallet's state is gone.
+fn lock_when_idle(inner: Weak<Mutex<Inner>>) {
+    let watch = move || {
+        loop {
+            std::thread::sleep(IDLE_CHECK);
+            let Some(inner) = inner.upgrade() else { return };
+            let Ok(mut inner) = inner.lock() else { return };
+            inner.expire();
+        }
+    };
+    // Without the thread the wallet still locks when it is next asked anything, as it did before there was one.
+    let _ = std::thread::Builder::new().name("auto-lock".into()).spawn(watch);
+}
+
 /// The open wallet, if any. Also where the idle timer is enforced.
 pub fn session_impl(app: &App) -> Reply<Option<Session>> {
     let mut inner = app.lock()?;
@@ -922,7 +968,7 @@ pub fn activity_impl(app: &App) -> Reply<()> {
     let mut inner = app.lock()?;
     inner.expire();
     if let Some(unlocked) = inner.unlocked.as_mut() {
-        unlocked.last_activity = Instant::now();
+        unlocked.last_activity = LastActivity::now();
     }
     Ok(())
 }
@@ -1580,7 +1626,7 @@ pub fn plan(app: &App, inner: &mut Inner) -> Reply<Plan> {
     let node = inner.node()?;
     let network = inner.settings.network.clone();
     let unlocked = inner.unlocked()?;
-    unlocked.last_activity = Instant::now();
+    unlocked.last_activity = LastActivity::now();
     let account = client::call(node, "GET", &format!("/account/{}", unlocked.address), "")?;
     let active = unlocked.select(&account)?;
     let nonce = account["nonce"].as_u64().unwrap_or(0);
@@ -1934,6 +1980,7 @@ impl App {
             show_addresses_for(&network.genesis, network.chain_id, None);
         }
         let app = App { dir, inner: Arc::new(Mutex::new(Inner { light_only, ..Inner::new(settings) })) };
+        lock_when_idle(Arc::downgrade(&app.inner));
         start_builtin(&app);
         Ok(app)
     }
