@@ -786,6 +786,35 @@ anyone else. Anyone can check the claim against Bitcoin's chain. A network
 with no message (the testnet) has the same identity as before the field
 existed: the message is hashed in only when present.
 
+That shows a network did not start before the message existed. It does not
+stop a head start between the day the chain spec is published and the start
+time in it: with the spec, anyone has the genesis hash and can mine on it in
+private, stamp the blocks just after `genesis_time`, and release them when the
+clock allows. A network that announces its start ahead therefore publishes
+its spec without the message, and names who will give it:
+
+    "start": { "signer": "ep...", "urls": ["http://.../start.json"] }
+
+Such a spec has no genesis block. The message counts only as a signed message
+(section on signed messages; `crates/node/src/message.rs`) from `signer`, made
+with the key that address was made from, and short enough for a genesis block.
+A node (`crates/node/src/start.rs`) asks each of `urls` in turn until one has
+it, checks it, keeps it in its data folder as `start.json`, and writes
+`chain.json` beside it: the spec with the message in, for the commands that
+take a chain file. `--start FILE` gives the text from a file instead.
+
+- `start` is not part of the network's identity; the message is, as before.
+- Fetching is plain HTTP with a deadline for the whole answer. Nothing rests
+  on who carries the text: a place that lies, stalls or is down is skipped.
+- A data folder runs on one text. A second text, however well signed, is
+  refused there: it would be another network.
+- The spec is checked in full before the wait begins, so a mistake in it
+  stops the node when it is first run and not at the start.
+- The signer could write the text early and mine ahead alone. The convention
+  above answers that: the text names a Bitcoin block from the minute of the
+  start, which anyone can check against the genesis block afterwards. The key
+  holds no coins and has no part in any later block.
+
 ## 11a. Finding peers
 
 A node keeps an address book (`crates/node/src/addrbook.rs`) with two kinds
