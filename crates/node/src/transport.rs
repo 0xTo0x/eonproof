@@ -371,6 +371,46 @@ mod tests {
         assert!(a.is_err());
     }
 
+    /// Passes on what is written, keeping a copy.
+    struct Copying(TcpStream, Vec<u8>);
+
+    impl Write for &mut Copying {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let n = self.0.write(buf)?;
+            self.1.extend_from_slice(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    /// Two nodes that meet again sign something new each time, and the two ends of one connection never sign the
+    /// same thing, so no Ed25519 nonce (the first half of that signature) is used twice.
+    #[test]
+    fn no_two_handshakes_sign_with_the_same_nonce() {
+        let g = Hash32([5; 32]);
+        let ids = [(); 2].map(|()| SecretKey::generate(Scheme::HybridEd25519MlDsa65).unwrap());
+        let (mut digests, mut nonces) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for _ in 0..8 {
+            let (client, server) = pair();
+            let (mut client, mut server) = (Copying(client, Vec::new()), Copying(server, Vec::new()));
+            thread::scope(|s| {
+                let t = s.spawn(|| handshake(server.0.try_clone().unwrap(), &mut server, Role::Responder, &ids[1], &g).map(|_| ()));
+                handshake(client.0.try_clone().unwrap(), &mut client, Role::Initiator, &ids[0], &g).unwrap();
+                t.join().unwrap().unwrap();
+            });
+            let transcript = tagged("eonproof/p2p-transcript", &[&client.1[..HELLO_LEN], &server.1[..REPLY_LEN]]);
+            for (role, id) in [(Role::Initiator, &ids[0]), (Role::Responder, &ids[1])] {
+                let digest = auth_digest(role, &transcript);
+                assert!(digests.insert(digest.0), "the same thing was signed twice");
+                // Signing it again gives the nonce the handshake used: an Ed25519 nonce is made from the key and the message.
+                let signature = id.sign(Domain::PeerAuth, digest).unwrap();
+                assert!(nonces.insert(signature[..32].to_vec()), "two handshakes share a nonce");
+            }
+        }
+    }
+
     /// A relay that flips one bit in the given message of the handshake.
     fn tampering_relay(flip_in_hello: bool) -> (Result<Channel, TransportError>, Result<Channel, TransportError>) {
         let (client, relay_in) = pair();

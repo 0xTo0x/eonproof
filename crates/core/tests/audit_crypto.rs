@@ -160,6 +160,11 @@ fn verify_accepts_openssl_signatures() {
             let ours = sk.sign(domain, &d).unwrap();
             assert!(verify(&pk, domain, &d, &ours), "{what}");
             assert_ne!(ours, sig, "{what}: signing should be randomised");
+            // All but the Ed25519 half: that one has no chance in it, and must be OpenSSL's to the last bit. A nonce
+            // made any other way than the standard's, from the message alone for one, would show here.
+            if scheme == Scheme::HybridEd25519MlDsa65 {
+                assert_eq!(ours[..64], sig[..64], "{what}: the Ed25519 half differs from OpenSSL's");
+            }
 
             // Deterministic SLH-DSA signatures must match OpenSSL byte for byte.
             if field(&r, "signer") == "openssl-cli-deterministic" {
@@ -235,6 +240,35 @@ fn hybrid_halves_are_bound_to_the_hybrid_scheme() {
     let swapped = PublicKey::new(Scheme::HybridEd25519MlDsa65, swapped).unwrap();
     assert!(!verify(&swapped, domain, &d, &sig));
     assert_ne!(swapped.address(), hybrid.address());
+}
+
+// ------------------------------------------------------- signing nonces
+
+/// An Ed25519 key is given away by two signatures that share a nonce: by one key on two messages, or by two keys on
+/// one message if either is known. The first 32 bytes of a signature are its nonce's public half, so a shared nonce
+/// is seen as a repeat there.
+#[test]
+fn an_ed25519_nonce_is_never_used_twice() {
+    let scheme = Scheme::HybridEd25519MlDsa65;
+    let keys: Vec<SecretKey> = (0..8).map(|_| SecretKey::generate(scheme).unwrap()).collect();
+    let mut seen = HashMap::new();
+    for (k, key) in keys.iter().enumerate() {
+        for domain in [Domain::Transaction, Domain::RotationProof, Domain::PeerAuth, Domain::Message] {
+            for n in 0..32 {
+                // Every key signs the same payloads, as the holders of a shared account do.
+                let sig = key.sign(domain, digest(n)).unwrap();
+                let what = (k, domain as u8, n);
+                if let Some(before) = seen.insert(sig[..32].to_vec(), what) {
+                    panic!("(key, domain, payload) {before:?} and {what:?} share a nonce");
+                }
+            }
+        }
+    }
+    // The same message again gives the same Ed25519 half: no random number is drawn that could be a bad one. The
+    // ML-DSA half is made with fresh randomness each time.
+    let (first, second) = (keys[0].sign(Domain::Transaction, digest(0)).unwrap(), keys[0].sign(Domain::Transaction, digest(0)).unwrap());
+    assert_eq!(first[..64], second[..64]);
+    assert_ne!(first[64..], second[64..]);
 }
 
 // ---------------------------------------------- known answers: NIST ACVP
