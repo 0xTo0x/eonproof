@@ -153,14 +153,21 @@ fn parse_url(url: &str) -> Result<(String, u16, String), String> {
 /// so that the places after it are asked.
 fn get(url: &str, timeout: Duration) -> Result<String, String> {
     let (host, port, path) = parse_url(url)?;
+    let addrs: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(|e| format!("cannot find it: {e}"))?.collect();
+    get_from(&addrs, &host, port, &path, timeout)
+}
+
+/// `get`, once the name has been looked up: `addrs` are tried in turn.
+fn get_from(addrs: &[std::net::SocketAddr], host: &str, port: u16, path: &str, timeout: Duration) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
     let left = || deadline.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or("it took too long to answer");
     // A name may have several addresses, and the first need not be one that can be reached from here.
-    let addrs: Vec<_> = (host.as_str(), port).to_socket_addrs().map_err(|e| format!("cannot find it: {e}"))?.collect();
     let mut stream = None;
     let mut refused = "cannot find it".to_string();
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, left()?) {
+    for (i, addr) in addrs.iter().enumerate() {
+        // Each gets its share of the time that is left: one that stays silent must not use up the others' turn.
+        let share = left()? / (addrs.len() - i) as u32;
+        match TcpStream::connect_timeout(addr, share.max(Duration::from_millis(1))) {
             Ok(connected) => {
                 stream = Some(connected);
                 break;
@@ -170,13 +177,14 @@ fn get(url: &str, timeout: Duration) -> Result<String, String> {
     }
     let mut stream = stream.ok_or(refused)?;
     stream.set_write_timeout(Some(left()?)).map_err(|e| e.to_string())?;
-    let named = if port == 80 { host.clone() } else { format!("{host}:{port}") };
+    let named = if port == 80 { host.to_string() } else { format!("{host}:{port}") };
     let request = format!("GET {path} HTTP/1.1\r\nHost: {named}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).map_err(|e| format!("no answer: {e}"))?;
     let mut reply = Vec::new();
     let mut piece = [0u8; 4096];
     loop {
-        stream.set_read_timeout(Some(left()?)).map_err(|e| e.to_string())?;
+        // Refused on some systems once the other side has hung up.
+        stream.set_read_timeout(Some(left()?)).map_err(|e| format!("the answer broke off: {e}"))?;
         match stream.read(&mut piece) {
             Ok(0) => break,
             Ok(n) => reply.extend_from_slice(&piece[..n]),
@@ -366,6 +374,27 @@ mod tests {
         assert!(Start { signer: "ep00".into(), ..good.clone() }.check().is_err());
         assert!(Start { urls: vec!["https://example.com/start.json".into()], ..good.clone() }.check().unwrap_err().contains("only http://"));
         assert!(Start { urls: vec!["http://example.com:port/".into()], ..good.clone() }.check().is_err());
+    }
+
+    /// A name's first address that never answers leaves time for the next.
+    #[test]
+    fn an_address_that_stays_silent_does_not_use_up_the_next_ones_turn() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut byte = [0u8; 1];
+            while !seen.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                seen.push(byte[0]);
+            }
+            let _ = stream.write_all(page("here").as_bytes());
+        });
+        // An address nothing answers from: packets to it are dropped, not refused.
+        let silent: std::net::SocketAddr = "10.255.255.1:80".parse().unwrap();
+        let began = Instant::now();
+        assert_eq!(get_from(&[silent, at], "example", at.port(), "/", Duration::from_secs(4)).unwrap(), "here");
+        assert!(began.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

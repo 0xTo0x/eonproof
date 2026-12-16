@@ -465,6 +465,17 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         eprintln!("         anyone who can reach it can use this node. Put it behind a firewall or proxy.");
     }
 
+    let explorer_addr = args.get("explorer").map(|text| parse_addr(text, "--explorer")).transpose()?;
+    if spec.awaits_start() {
+        // What would stop the node once the text is there is found out now: a data folder that
+        // cannot be made, or an address something else (most often another node) already listens on.
+        std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
+        for (addr, what) in [(config.listen, "--listen"), (Some(rpc), "--rpc"), (explorer_addr, "--explorer")] {
+            if let Some(addr) = addr {
+                std::net::TcpListener::bind(addr).map_err(|e| format!("{what} {addr} cannot be used: {e}"))?;
+            }
+        }
+    }
     let spec = if spec.start.is_some() { with_start_text(spec, &data_dir, args.get("start"), config.log)? } else { spec };
     config.params = spec.to_params()?;
     config.data_dir = Some(data_dir);
@@ -472,10 +483,9 @@ fn cmd_node(args: &Args) -> Result<(), String> {
     let stop = Arc::new(AtomicBool::new(false));
     let (rpc_bound, _server) =
         rpc::serve(rpc, handle.client(), stop.clone()).map_err(|e| format!("cannot start HTTP interface on {rpc}: {e}"))?;
-    let explorer_bound = match args.get("explorer") {
+    let explorer_bound = match explorer_addr {
         None => None,
-        Some(text) => {
-            let addr = parse_addr(text, "--explorer")?;
+        Some(addr) => {
             let (bound, _thread) = explorer::serve(addr, handle.client(), spec.name.clone(), stop)
                 .map_err(|e| format!("cannot start the explorer on {addr}: {e}"))?;
             Some(bound)
