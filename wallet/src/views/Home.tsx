@@ -161,7 +161,6 @@ function ExplorerLink({
   );
 }
 
-/** What a past transaction was, from this account's side. */
 /** Shown in place of a balance while the wallet waits for a network to start. */
 function Starting({ title, starts, address }: { title: string; starts: number; address: string }) {
   const [now, setNow] = useState(() => Date.now());
@@ -206,6 +205,7 @@ function Starting({ title, starts, address }: { title: string; starts: number; a
   );
 }
 
+/** What a past transaction was, from this account's side. */
 function describe(tx: HistoryTx, me: string, names: Names): { title: string; detail: string; amount: string | null; sent: boolean } {
   const sent = tx.from === me;
   const toSelf = sent && tx.to === me;

@@ -1022,7 +1022,10 @@ pub fn set_settings_impl(app: &App, node: String, explorer: String, builtin_node
         let mut inner = app.lock()?;
         let (builtin_node, light) = if inner.light_only { (true, true) } else { (builtin_node, light) };
         let changed = inner.settings.light != light;
-        let settings = Settings { node, explorer, builtin_node, light, ..inner.settings.clone() };
+        // Only the built-in node waits for a network to start. Turned off, the wait is over: left
+        // standing, it would move the wallet off whatever network its owner's node had put it on since.
+        let awaiting = if builtin_node { inner.settings.awaiting.clone() } else { None };
+        let settings = Settings { node, explorer, builtin_node, light, awaiting, ..inner.settings.clone() };
         app.save_settings(&settings)?;
         inner.settings = settings.clone();
         (settings, changed)
@@ -1132,7 +1135,16 @@ pub fn start_builtin(app: &App) {
         let pinned = if awaiting.is_some() { waiting.lock().ok().and_then(|inner| inner.settings.network.clone()) } else { network.clone() };
         let known = match &pinned {
             None => Some(first_network()),
-            Some(pinned) => networks::by_identity(&pinned.genesis, pinned.chain_id),
+            Some(pinned) => networks::by_identity(&pinned.genesis, pinned.chain_id).or_else(|| {
+                // The wallet is on a network this build knows only with its first block's text, and
+                // the copy of the text kept here is gone. It is fetched again, and counts only if it
+                // gives the network the wallet was on.
+                let known = networks::KNOWN.iter().find(|known| known.awaits_start() && known.spec().chain_id == pinned.chain_id)?;
+                let wanted = || waiting.lock().is_ok_and(|inner| matches!(inner.builtin, BuiltIn::Starting) && inner.builtin_start == start);
+                let fetch = |rules: &eonproof::start::Start| eonproof::start::fetch(&rules.urls, Duration::from_secs(5), |signed| rules.text(signed)).0;
+                await_start(known, &dir.join("node").join(known.name), &wanted, &fetch, Duration::from_secs(1));
+                networks::by_identity(&pinned.genesis, pinned.chain_id)
+            }),
         };
         match known {
             Some(known) if light => light::start(&dir, known, &servers).map(BuiltIn::Light),
@@ -1202,6 +1214,23 @@ pub fn await_start(
             }
             std::thread::sleep(step.min(pause));
         }
+    }
+}
+
+/// Takes the signed text a node gives in its status (`start`), if a network
+/// this build knows by that chain id is still without its first block here,
+/// and keeps it in that network's folder. The node's word counts for nothing:
+/// `learn` takes only a text signed as the network's own settings require.
+pub fn learn_from(dir: &std::path::Path, status: &Value, chain_id: u32) {
+    learn_from_among(networks::KNOWN.iter(), dir, status, chain_id);
+}
+
+/// `learn_from`, for the networks given.
+pub fn learn_from_among<'a>(mut among: impl Iterator<Item = &'a networks::Known>, dir: &std::path::Path, status: &Value, chain_id: u32) {
+    let Some(known) = among.find(|known| known.awaits_start() && known.spec().chain_id == chain_id) else { return };
+    let Ok(signed) = serde_json::from_value::<eonproof::message::SignedMessage>(status["start"].clone()) else { return };
+    if known.learn(&signed).is_ok() {
+        let _ = eonproof::start::save(&dir.join("node").join(known.name), &signed);
     }
 }
 
@@ -1527,7 +1556,15 @@ pub fn switch_network_impl(app: &App, name: &str) -> Reply<Settings> {
         {
             let inner = app.lock()?;
             if !inner.settings.builtin_node {
-                return Err(format!("{} You can move this wallet there once it has started, or turn the built-in node on to have it wait.", known.not_started()));
+                return Err(if eonproof::node::unix_now() < known.start_time() {
+                    format!("{} has not started yet. You can move this wallet there once it has, or turn the built-in node on to have it wait.", known.title)
+                } else {
+                    format!(
+                        "This wallet does not have the text of {}'s first block yet. Turn the built-in node on and it fetches it by itself; \
+                         or, to use your own node there, give its address and reset the network, both in Settings.",
+                        known.title
+                    )
+                });
             }
             if inner.settings.awaiting.as_deref() == Some(known.name) {
                 return Ok(inner.settings.clone());
@@ -1723,6 +1760,8 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
     if genesis.is_empty() {
         return Ok(Overview::offline(format!("The program at {node} did not answer like an Eonproof node.")));
     }
+    // A node on a network that took its first block's text when it started gives that text, signed.
+    learn_from(&app.dir, &status, chain_id);
     {
         let mut inner = app.lock()?;
         if let Err(problem) = check_network(app, &mut inner, &genesis, chain_id) {

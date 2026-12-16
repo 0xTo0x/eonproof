@@ -1873,3 +1873,56 @@ fn a_wallet_put_on_a_network_that_has_not_started_says_it_is_waiting() {
     assert!(serde_json::from_str::<Settings>(r#"{"node":"127.0.0.1:8645"}"#).unwrap().awaiting.is_none());
     assert!(!serde_json::to_string(&Settings::default()).unwrap().contains("awaiting"));
 }
+
+/// Turning the built-in node off ends a wait for a network to start. Left standing, the wait would
+/// later move the wallet off the network its owner's own node had put it on.
+#[test]
+fn turning_the_built_in_node_off_ends_the_wait_for_a_network() {
+    let app = temp_app("wait-ends");
+    {
+        let mut inner = app.lock().unwrap();
+        inner.settings = Settings { builtin_node: true, awaiting: Some("mainnet".into()), network: None, ..inner.settings.clone() };
+    }
+    let settings = set_settings_impl(&app, "127.0.0.1:1".into(), String::new(), false, false).unwrap();
+    assert!(settings.awaiting.is_none() && !settings.builtin_node);
+    assert!(app.lock().unwrap().settings.awaiting.is_none());
+    let saved: Settings = serde_json::from_str(&std::fs::read_to_string(app.dir.join("settings.json")).unwrap()).unwrap();
+    assert!(saved.awaiting.is_none());
+    // The owner's node then puts the wallet on its network, and nothing is left to move it off again.
+    check_network(&app, &mut app.lock().unwrap(), &"11".repeat(32), 77).unwrap();
+    let pinned = app.lock().unwrap().settings.network.clone();
+    assert_eq!(pinned, Some(Network { genesis: "11".repeat(32), chain_id: 77 }));
+    assert!(app.lock().unwrap().awaited().is_none());
+}
+
+/// A wallet with its own node learns a network's first text from that node's status, if it is signed
+/// as the network requires, and keeps it; a node's word alone teaches it nothing.
+#[test]
+fn the_text_is_learned_from_the_owners_node_only_if_the_networks_signer_signed_it() {
+    use eonproof::message::SignedMessage;
+    use eonproof::spec::ChainSpec;
+    use eonproof_core::params::ChainParams;
+    use eonproof_core::sig::SecretKey;
+    let key = SecretKey::generate(Scheme::HybridEd25519MlDsa65).unwrap();
+    let address = key.public_key().unwrap().address();
+    let other = SecretKey::generate(Scheme::HybridEd25519MlDsa65).unwrap();
+    let mut spec = ChainSpec::from_params("waiting", &ChainParams::dev(1_700_000_000));
+    spec.start = Some(eonproof::start::Start { signer: address.stored(), urls: Vec::new() });
+    let known = networks::Known::for_test("learn-a", "Waiting", &spec);
+    let dir = std::env::temp_dir().join(format!("eonproof-wallet-test-{}-learn-from", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let folder = dir.join("node").join("learn-a");
+    let status = |signed: &SignedMessage| serde_json::json!({ "chain_id": spec.chain_id, "start": signed });
+
+    // No text, a text for another chain id, somebody's own text: nothing is learned or kept.
+    learn_from_among([&known].into_iter(), &dir, &serde_json::json!({ "chain_id": spec.chain_id, "start": null }), spec.chain_id);
+    let forged = SignedMessage::sign(&other, other.public_key().unwrap().address(), "ep", "somebody's own").unwrap();
+    learn_from_among([&known].into_iter(), &dir, &status(&forged), spec.chain_id);
+    let good = SignedMessage::sign(&key, address, "ep", "the first text").unwrap();
+    learn_from_among([&known].into_iter(), &dir, &status(&good), spec.chain_id + 1);
+    assert!(known.awaits_start() && eonproof::start::saved(&folder).is_none());
+
+    learn_from_among([&known].into_iter(), &dir, &status(&good), spec.chain_id);
+    assert!(!known.awaits_start());
+    assert_eq!(eonproof::start::saved(&folder).unwrap().message, "the first text");
+}
