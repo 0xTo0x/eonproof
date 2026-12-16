@@ -810,6 +810,16 @@ take a chain file. `--start FILE` gives the text from a file instead.
   refused there: it would be another network.
 - The spec is checked in full before the wait begins, so a mistake in it
   stops the node when it is first run and not at the start.
+- A node that took a text hands the signed message to whoever asks
+  (`start` in `/status`). A wallet or command told `--network NAME` for a
+  built-in network that waits checks it against the settings this build
+  carries, and only then knows the network's genesis hash to compare the
+  node's with. A node cannot pass another network off under the name: it
+  would need a text signed by the network's signer. Away from any node,
+  `sign --network NAME --start FILE` takes the published file.
+- Mainnet (`crates/node/networks/mainnet.json`) starts this way. A release
+  made after the start carries the text in the file as `genesis_message`,
+  and none of the above is needed any more.
 - The signer could write the text early and mine ahead alone. The convention
   above answers that: the text names a Bitcoin block from the minute of the
   start, which anyone can check against the genesis block afterwards. The key

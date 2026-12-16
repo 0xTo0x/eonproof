@@ -1,0 +1,39 @@
+{
+  "name": "eonproof",
+  "chain_id": 1162890545,
+  "address_prefix": "ep",
+  "genesis_time": 1799000100,
+  "block_time_secs": 120,
+  "initial_difficulty": 20000000000,
+  "min_difficulty": 65536,
+  "difficulty_half_life_secs": 43200,
+  "initial_subsidy": 1000000000,
+  "halving_interval": 1050000,
+  "max_block_bytes": 2097152,
+  "max_tx_bytes": 102400,
+  "min_fee_per_byte": 2,
+  "max_future_drift_secs": 120,
+  "max_reorg_depth": 1000,
+  "reward_maturity_blocks": 500,
+  "expiry_required": true,
+  "retarget_height": 0,
+  "retarget_half_life_secs": 3600,
+  "names_height": 65000,
+  "account_charge_height": 0,
+  "account_charge": 1000000,
+  "start": {
+    "signer": "ep3cf867ed1e96bab46e6daa27d63ae85ed50c414fe93afa33cc644d6c433610cf68e0ec3c",
+    "urls": [
+      "http://start.eonproof.com/start.json",
+      "http://start-eu.eonproof.com/start.json",
+      "http://start-ap.eonproof.com/start.json"
+    ]
+  },
+  "alloc": [],
+  "checkpoints": [],
+  "seeds": [
+    "seed1.eonproof.com:8644",
+    "seed2.eonproof.com:8644",
+    "seed3.eonproof.com:8644"
+  ]
+}

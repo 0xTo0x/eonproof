@@ -125,9 +125,11 @@ SIGNING AWAY FROM THE NETWORK, AND ACCOUNTS WITH SEVERAL KEYS
       wallet. --signer is only needed for an account's first transaction.
       The payment can go through for about a week of blocks and then no
       longer; --valid-for sets another number of blocks.
-  sign --wallet FILE --file FILE [--network NAME]
+  sign --wallet FILE --file FILE [--network NAME [--start FILE]]
       Show what FILE would do and add this wallet's signature to it. Needs no
       node and no connection: run it on the machine where the key is kept.
+      --start gives the published text of the network's first block, for a
+      network that took it when it started and a build that does not carry it.
   submit --file FILE
       Send a prepared transaction once it has the signatures it needs.
   sign-message --wallet FILE --message TEXT [--out FILE] [--network NAME]
@@ -483,6 +485,13 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         drop(held);
     }
     let spec = if spec.start.is_some() { with_start_text(spec, &data_dir, args.get("start"), config.log)? } else { spec };
+    // Handed to whoever asks this node which network it is on, and kept for the rest of this process.
+    if let Some(signed) = start::saved(&data_dir).filter(|signed| spec.started(signed).is_ok()) {
+        if let Some(known) = args.get("network").and_then(|name| networks::by_name(name).ok()) {
+            known.learn(&signed)?;
+        }
+        networks::set_current_start(Some(signed));
+    }
     config.params = spec.to_params()?;
     config.data_dir = Some(data_dir);
     let handle = node::start(config).map_err(|e| format!("cannot start node: {e}"))?;
@@ -643,7 +652,7 @@ fn cmd_block(args: &Args) -> Result<(), String> {
 /// Asks the node what the wallet needs before signing. With --chain the
 /// node's network is checked against a chain file the user trusts.
 /// The network the user said they mean, as genesis hash and chain id.
-fn expected_network(args: &Args) -> Result<Option<(String, u32)>, String> {
+fn expected_network(args: &Args, rpc: Option<SocketAddr>) -> Result<Option<(String, u32)>, String> {
     Ok(match (args.get("chain"), args.get("network")) {
         (None, None) => None,
         (Some(path), _) => {
@@ -652,13 +661,27 @@ fn expected_network(args: &Args) -> Result<Option<(String, u32)>, String> {
         }
         (None, Some(name)) => {
             let known = networks::by_name(name)?;
-            Some((known.genesis(), known.spec().chain_id))
+            // Away from any node, the text can be given as the file it was published as.
+            if let Some(path) = args.get("start") {
+                known.learn(&SignedMessage::load(&PathBuf::from(path))?).map_err(|e| format!("--start {path}: {e}"))?;
+            }
+            // A network that took its first block's text when it started: this build does not carry
+            // the text, so the node is asked for it. It is signed, and checked here against the
+            // network's own settings, so the node cannot pass another network off as this one.
+            if known.awaits_start()
+                && let Some(rpc) = rpc
+                && let Ok(status) = call(rpc, "GET", "/status", "")
+                && let Ok(signed) = serde_json::from_value::<SignedMessage>(status["start"].clone())
+            {
+                known.learn(&signed).map_err(|e| format!("the node at {rpc} is not on {}: {e}; nothing was signed", known.title))?;
+            }
+            Some((known.genesis().ok_or_else(|| known.not_started())?, known.spec().chain_id))
         }
     })
 }
 
 fn fetch_context(args: &Args, rpc: SocketAddr, wallet: &Wallet) -> Result<Context, String> {
-    let expected = expected_network(args)?;
+    let expected = expected_network(args, Some(rpc))?;
     client::fetch_context(rpc, wallet, expected.as_ref().map(|(genesis, id)| (genesis.as_str(), *id)))
 }
 
@@ -1028,7 +1051,7 @@ fn cmd_prepare(args: &Args) -> Result<(), String> {
     let status = call(rpc, "GET", "/status", "")?;
     let genesis = status["genesis"].as_str().ok_or("node response is missing 'genesis'")?.to_string();
     let chain_id = u32::try_from(client::field_u64(&status, "chain_id")?).map_err(|_| "bad chain id from node")?;
-    if expected_network(args)?.is_some_and(|(g, id)| g != genesis || id != chain_id) {
+    if expected_network(args, Some(rpc))?.is_some_and(|(g, id)| g != genesis || id != chain_id) {
         return Err(format!("the node at {rpc} is not on the expected network; nothing was prepared"));
     }
     let prefix = status["address_prefix"].as_str().unwrap_or("ep").to_string();
@@ -1109,7 +1132,7 @@ fn cmd_prepare(args: &Args) -> Result<(), String> {
 
 /// Adds a wallet's signature to a prepared transaction. Needs no node and no network connection.
 fn cmd_sign(args: &Args) -> Result<(), String> {
-    args.allow(&["wallet", "file", "chain", "network"])?;
+    args.allow(&["wallet", "file", "chain", "network", "start"])?;
     let file = PathBuf::from(args.require("file")?);
     let wallet_path = PathBuf::from(args.require("wallet")?);
     let mut request = Request::load(&file)?;
@@ -1117,7 +1140,7 @@ fn cmd_sign(args: &Args) -> Result<(), String> {
         return Err("this file names an address prefix that cannot be used".into());
     }
     eonproof_core::sig::set_address_prefix(&request.address_prefix).map_err(|e| e.to_string())?;
-    match expected_network(args)? {
+    match expected_network(args, None)? {
         Some((genesis, chain_id)) if genesis != request.genesis || chain_id != request.chain_id => {
             return Err("this transaction is for a different network from the one named; nothing was signed".into());
         }

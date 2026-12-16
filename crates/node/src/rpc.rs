@@ -150,6 +150,9 @@ fn handle(client: &NodeClient, method: &str, path: &str, body: &[u8]) -> (u16, V
                     "chain_id": client.params.chain_id,
                     "chain_tag": crate::spec::chain_tag(client.params.chain_id),
                     "network": crate::networks::current_name(),
+                    // The signed text of the first block, on a network that took one when it started:
+                    // with it, whoever asks can work out which network this is and need not be told.
+                    "start": crate::networks::current_start(),
                     "address_prefix": eonproof_core::sig::address_prefix(),
                     "min_fee_per_byte": client.params.min_fee_per_byte,
                     "block_time_secs": client.params.block_time,
