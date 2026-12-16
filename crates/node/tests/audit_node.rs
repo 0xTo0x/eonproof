@@ -49,6 +49,28 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// An address that leads to `to`, but only from the moment the returned function is called:
+/// until then whoever dials it waits. So two nodes can each be given what they are to hold
+/// before either hears of the other's.
+fn door_to(to: SocketAddr) -> (SocketAddr, impl FnOnce()) {
+    let door = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = door.local_addr().unwrap();
+    let open = move || {
+        std::thread::spawn(move || {
+            for near in door.incoming() {
+                let (Ok(near), Ok(far)) = (near, TcpStream::connect(to)) else { continue };
+                for (mut from, mut into) in [(near.try_clone().unwrap(), far.try_clone().unwrap()), (far, near)] {
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut into);
+                        let _ = into.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+    };
+    (addr, open)
+}
+
 fn wait_for(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
@@ -1351,8 +1373,10 @@ fn regression_conflicting_mempools_do_not_disconnect_honest_nodes() {
 
     let n2 = start(&params, |_| {});
     n2.submit_tx(conflicting).unwrap();
-    let n1 = start(&params, |c| c.peers = vec![n2.p2p_addr.unwrap().into()]);
+    let (door, open) = door_to(n2.p2p_addr.unwrap());
+    let n1 = start(&params, |c| c.peers = vec![door.into()]);
     n1.submit_tx(rotation).unwrap();
+    open();
     wait_for("the nodes to connect", Duration::from_secs(10), || {
         n1.status().unwrap().peers == 1 && n2.status().unwrap().peers == 1
     });
@@ -1666,13 +1690,16 @@ fn nodes_with_conflicting_mempools(name: &str) -> Conflicted {
     for (old, _, addr) in &keys {
         n2.submit_tx(Tx::transfer(params.chain_id, old, *addr, 0, fee, bob, COIN, true).unwrap()).unwrap();
     }
+    // Node 1 must hold its rotations before it hears of node 2's transfers, or it refuses them.
+    let (door, open) = door_to(n2.p2p_addr.unwrap());
     let n1 = start(&params, |c| {
         c.data_dir = Some(d1.clone());
-        c.peers = vec![n2.p2p_addr.unwrap().into()];
+        c.peers = vec![door.into()];
     });
     for (old, new, addr) in &keys {
         n1.submit_tx(Tx::rotate_key(params.chain_id, old, *addr, 0, fee, new, true).unwrap()).unwrap();
     }
+    open();
     wait_for("the nodes to connect", Duration::from_secs(10), || {
         n1.status().unwrap().peers == 1 && n2.status().unwrap().peers == 1
     });
