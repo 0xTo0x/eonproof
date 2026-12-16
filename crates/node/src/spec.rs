@@ -82,6 +82,13 @@ pub struct ChainSpec {
     /// Text fixed into the genesis block; see `ChainParams::genesis_message`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub genesis_message: String,
+    /// For a network whose first block's text is given only when it starts:
+    /// whose signature makes a text the network's, and where it is published;
+    /// see `crate::start`. With this and no `genesis_message` the network has
+    /// not started and nothing can be built on it. Not part of the network's
+    /// identity: the text is, once it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<crate::start::Start>,
     #[serde(default)]
     pub alloc: Vec<AllocEntry>,
     #[serde(default)]
@@ -92,6 +99,9 @@ pub struct ChainSpec {
     #[serde(default)]
     pub seeds: Vec<String>,
 }
+
+/// What a network that is waiting for its first block's text answers to anything that needs its first block.
+pub const NOT_STARTED: &str = "this network has not started: the text of its first block is published at its start time, and until then there is nothing to build on";
 
 fn default_prefix() -> String {
     ADDRESS_PREFIX.to_string()
@@ -125,6 +135,7 @@ impl ChainSpec {
             account_charge_height: p.account_charge.map(|c| c.height),
             account_charge: p.account_charge.map(|c| c.amount),
             genesis_message: p.genesis_message.clone(),
+            start: None,
             alloc: p.alloc.iter().map(|(a, b)| AllocEntry { address: a.stored(), balance: *b }).collect(),
             checkpoints: p
                 .checkpoints
@@ -135,7 +146,32 @@ impl ChainSpec {
         }
     }
 
+    /// True for a network that is waiting for its first block's text; see `crate::start`.
+    pub fn awaits_start(&self) -> bool {
+        self.start.is_some() && self.genesis_message.is_empty()
+    }
+
+    /// This network with its first block's text put in, if `signed` is that
+    /// text as the network requires it. A network that already has its text
+    /// takes the same one again and no other.
+    pub fn started(&self, signed: &crate::message::SignedMessage) -> Result<ChainSpec, String> {
+        let start = self.start.as_ref().ok_or("this network's first block is fixed by its settings; it takes no text")?;
+        let text = start.text(signed)?;
+        if !self.genesis_message.is_empty() && self.genesis_message != text {
+            return Err("this network has started, with another text than this one".into());
+        }
+        let started = ChainSpec { genesis_message: text, ..self.clone() };
+        started.to_params()?;
+        Ok(started)
+    }
+
     pub fn to_params(&self) -> Result<ChainParams, String> {
+        if self.awaits_start() {
+            return Err(NOT_STARTED.into());
+        }
+        if let Some(start) = &self.start {
+            start.signer()?;
+        }
         if !valid_address_prefix(&self.address_prefix) {
             return Err("address_prefix must be 1 to 8 lowercase letters".into());
         }
@@ -244,6 +280,51 @@ mod tests {
         assert!(bad.to_params().is_err());
         let mut bad = spec.clone();
         bad.min_difficulty = 0;
+        assert!(bad.to_params().is_err());
+    }
+
+    /// A network that waits for its first block's text has no first block until it is given, and then has
+    /// the one that text makes: its identity cannot be worked out from the settings that were published.
+    #[test]
+    fn a_network_that_awaits_its_text_has_no_first_block_until_it_is_given() {
+        use crate::message::SignedMessage;
+        use eonproof_core::sig::{Scheme, SecretKey};
+        let key = SecretKey::generate(Scheme::HybridEd25519MlDsa65).unwrap();
+        let address = key.public_key().unwrap().address();
+        let sign = |text: &str| SignedMessage::sign(&key, address, "ep", text).unwrap();
+        let genesis = |spec: &ChainSpec| eonproof_core::chain::genesis_block(&spec.to_params().unwrap()).0.hash();
+
+        let plain = ChainSpec::from_params("test", &ChainParams::dev(1_800_000_000));
+        assert!(!plain.awaits_start());
+        assert!(plain.started(&sign("x")).unwrap_err().contains("takes no text"));
+
+        let mut waiting = plain.clone();
+        waiting.start = Some(crate::start::Start { signer: address.stored(), urls: vec!["http://127.0.0.1:1/start.json".into()] });
+        assert!(waiting.awaits_start());
+        assert_eq!(waiting.to_params().unwrap_err(), NOT_STARTED);
+        // It is written and read back as it is, still waiting.
+        let back: ChainSpec = serde_json::from_str(&serde_json::to_string(&waiting).unwrap()).unwrap();
+        assert_eq!(back, waiting);
+
+        let started = waiting.started(&sign("the first text")).unwrap();
+        assert!(!started.awaits_start());
+        assert_eq!(started.genesis_message, "the first text");
+        // Not the block the settings alone would make, and not the block another text makes.
+        assert_ne!(genesis(&started), genesis(&plain));
+        assert_ne!(genesis(&started), genesis(&waiting.started(&sign("another text")).unwrap()));
+        // The same text again makes the same network; the settings saying who signs are no part of it.
+        assert_eq!(genesis(&started), genesis(&started.started(&sign("the first text")).unwrap()));
+        let mut told_otherwise = started.clone();
+        told_otherwise.start.as_mut().unwrap().urls.clear();
+        assert_eq!(genesis(&started), genesis(&told_otherwise));
+        // Once started it takes no other text, and never one from somebody else.
+        assert!(started.started(&sign("another text")).unwrap_err().contains("another text"));
+        let other = SecretKey::generate(Scheme::HybridEd25519MlDsa65).unwrap();
+        let forged = SignedMessage::sign(&other, other.public_key().unwrap().address(), "ep", "the first text").unwrap();
+        assert!(waiting.started(&forged).is_err());
+        // A signer that is not an address is refused when the settings are read for use.
+        let mut bad = started.clone();
+        bad.start.as_mut().unwrap().signer = "ep00".into();
         assert!(bad.to_params().is_err());
     }
 }

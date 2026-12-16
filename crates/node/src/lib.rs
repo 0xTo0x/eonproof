@@ -17,6 +17,7 @@ pub mod seed;
 pub mod spec;
 pub mod hunt;
 pub mod stamp;
+pub mod start;
 pub mod store;
 pub mod transport;
 pub mod wallet;

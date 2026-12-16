@@ -8,6 +8,7 @@ use eonproof::message::{SignedMessage, Verdict};
 use eonproof::offline::{self, Request};
 use eonproof::rpc::{self, format_coins, parse_coins};
 use eonproof::spec::ChainSpec;
+use eonproof::start;
 use eonproof::wallet::{DEFAULT_KDF_ITERATIONS, Wallet, read_password};
 use eonproof_core::hash::Hash32;
 use eonproof_core::params::{COIN, ChainParams};
@@ -33,7 +34,8 @@ USAGE
 
 NETWORK SETUP
   init --out FILE [--name NAME] [--chain-id N] [--message TEXT]
-       [--initial-difficulty HASHES]
+       [--initial-difficulty HASHES] [--start-time SECONDS]
+       [--start-signer ADDRESS [--start-url http://...]...]
        [--dev [--alloc ADDRESS=COINS]... [--reward-maturity BLOCKS]]
       Create a chain specification for a new network. Every node on the
       network must use an identical copy of this file. The default economics
@@ -48,6 +50,12 @@ NETWORK SETUP
       of the newest Bitcoin block, shows that no block was mined before then.
       --initial-difficulty is the hashes the first blocks take on average:
       the hash rate expected at the start, times the seconds between blocks.
+      --start-time sets a start in the future, in seconds since 1970 (UTC).
+      A file published ahead of its start with --message in it lets anyone
+      mine ahead in private. --start-signer leaves the text out instead: the
+      holder of that address signs it at the start (sign-message), nodes
+      fetch it from the --start-url addresses or are given it (node --start),
+      and until then the network has no first block for anyone to build on.
 
 RUNNING A NODE
   node --network testnet | --chain FILE
@@ -56,6 +64,8 @@ RUNNING A NODE
        [--rpc ADDR] [--explorer ADDR] [--mine ADDRESS] [--threads N] [--prune] [--quiet]
       Run a node. --network joins a public network by name; --chain uses a
       chain file, for a private network. --listen defaults to 0.0.0.0:8644, --rpc to 127.0.0.1:8645.
+      A network that publishes the text of its first block only when it
+      starts is waited for; --start FILE gives that text from a file instead.
       With --explorer the node also serves a read-only block explorer for
       web browsers at that address, e.g. --explorer 127.0.0.1:8646.
       With --mine the node mines and pays rewards to ADDRESS.
@@ -256,7 +266,7 @@ fn scheme_arg(args: &Args) -> Result<Scheme, String> {
 }
 
 fn cmd_init(args: &Args) -> Result<(), String> {
-    args.allow(&["out", "name", "chain-id", "alloc", "dev", "reward-maturity", "message", "initial-difficulty"])?;
+    args.allow(&["out", "name", "chain-id", "alloc", "dev", "reward-maturity", "message", "initial-difficulty", "start-time", "start-signer", "start-url"])?;
     let out = PathBuf::from(args.require("out")?);
     if out.exists() {
         return Err(format!("{} already exists", out.display()));
@@ -300,10 +310,38 @@ fn cmd_init(args: &Args) -> Result<(), String> {
     if let Some(message) = args.get("message") {
         params.genesis_message = message.to_string();
     }
+    // When the network starts, if not now: the time of its first block, which no later block may come before.
+    if let Some(text) = args.get("start-time") {
+        params.genesis_time = text.parse().map_err(|_| "--start-time must be a time in seconds since 1970 (UTC)".to_string())?;
+    }
     params.validate().map_err(|e| e.to_string())?;
-    ChainSpec::from_params(args.get("name").unwrap_or("devnet"), &params).save(&out)?;
-    let genesis = eonproof_core::chain::genesis_block(&params).0.hash();
+    let mut spec = ChainSpec::from_params(args.get("name").unwrap_or("devnet"), &params);
+    // A network whose first block's text is given only when it starts.
+    match args.get("start-signer") {
+        Some(text) => {
+            if args.get("message").is_some() {
+                return Err("give --message to fix the first block's text now, or --start-signer to have it given when the network starts, not both".into());
+            }
+            let signer = Address::parse(text).map_err(|e| format!("--start-signer: {e}"))?;
+            let urls = args.all("start-url").to_vec();
+            if let Some(bad) = urls.iter().find(|url| !url.starts_with("http://")) {
+                return Err(format!("--start-url {bad}: nodes ask over plain http://; the text is signed, so it does not matter who carries it"));
+            }
+            spec.start = Some(start::Start { signer: signer.stored(), urls });
+        }
+        None if !args.all("start-url").is_empty() => return Err("--start-url needs --start-signer: the address whose signature makes a text this network's".into()),
+        None => {}
+    }
+    spec.save(&out)?;
     println!("wrote {}", out.display());
+    if spec.awaits_start() {
+        println!("chain id {}   no first block yet", params.chain_id);
+        println!("This network starts when the holder of {} signs the text of its first block:", args.get("start-signer").unwrap_or_default());
+        println!("  eonproof sign-message --wallet FILE --message TEXT --out start.json");
+        println!("Nodes take it from the --start-url addresses, or from a file with --start. Until then nothing can be mined on it, by anyone.");
+        return Ok(());
+    }
+    let genesis = eonproof_core::chain::genesis_block(&params).0.hash();
     println!("chain id {}   genesis {genesis}", params.chain_id);
     println!(
         "block every {} s, reward {} EPROOF, halving every {} blocks",
@@ -370,6 +408,7 @@ fn cmd_address(args: &Args) -> Result<(), String> {
 fn cmd_node(args: &Args) -> Result<(), String> {
     args.allow(&[
         "chain", "network", "data", "listen", "peer", "seed", "no-discovery", "allow-private-peers", "rpc", "explorer", "mine", "threads", "quiet", "prune",
+        "start",
     ])?;
     let spec = match (args.get("chain"), args.get("network")) {
         (Some(_), Some(_)) => return Err("give --network or --chain, not both".into()),
@@ -377,11 +416,13 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         (None, Some(name)) => networks::by_name(name)?.spec(),
         (None, None) => return Err("say which network to join: --network testnet, or --chain FILE for a private one".into()),
     };
+    let data_dir = PathBuf::from(args.get("data").unwrap_or("data"));
+    let spec = if spec.start.is_some() { with_start_text(spec, &data_dir, args.get("start"), !args.flag("quiet"))? } else { spec };
     let params = spec.to_params()?;
     // From here on addresses are read and shown the way this network writes them.
     spec.announce()?;
     let mut config = NodeConfig::new(params);
-    config.data_dir = Some(PathBuf::from(args.get("data").unwrap_or("data")));
+    config.data_dir = Some(data_dir);
     config.listen = Some(parse_addr(args.get("listen").unwrap_or(DEFAULT_LISTEN), "--listen")?);
     for peer in args.all("peer") {
         let (addr, node_id) = match peer.split_once('@') {
@@ -452,6 +493,70 @@ fn cmd_node(args: &Args) -> Result<(), String> {
     // are accepted, so stopping abruptly loses nothing that was confirmed.
     loop {
         std::thread::sleep(Duration::from_secs(3600));
+    }
+}
+
+/// A network that takes its first block's text when it starts, with the text
+/// in: from `given` (a file somebody handed over), from the data folder if it
+/// was there before, or from where the network publishes it, waiting for as
+/// long as that takes. The text is kept in the data folder once it is known.
+fn with_start_text(spec: ChainSpec, data_dir: &std::path::Path, given: Option<&str>, log: bool) -> Result<ChainSpec, String> {
+    let keep = |signed: &SignedMessage| -> Result<ChainSpec, String> {
+        let started = spec.started(signed)?;
+        if spec.awaits_start() {
+            start::save(data_dir, signed)?;
+        }
+        Ok(started)
+    };
+    if let Some(path) = given {
+        return keep(&SignedMessage::load(&PathBuf::from(path))?).map_err(|e| format!("--start {path}: {e}"));
+    }
+    if !spec.awaits_start() {
+        return Ok(spec);
+    }
+    if let Some(signed) = start::saved(data_dir) {
+        // A file that does not pass is not this network's text, however it got there: ask again.
+        if let Ok(started) = keep(&signed) {
+            return Ok(started);
+        }
+    }
+    let rules = spec.start.clone().expect("checked by the caller");
+    if rules.urls.is_empty() {
+        return Err(format!("{} Give it with --start FILE once it is published.", eonproof::spec::NOT_STARTED));
+    }
+    let mut told = false;
+    loop {
+        let (found, problems) = start::fetch(&rules.urls, Duration::from_secs(10), |signed| rules.text(signed));
+        if let Some(signed) = found {
+            let started = keep(&signed)?;
+            if log {
+                eprintln!("start    {}", started.genesis_message);
+            }
+            return Ok(started);
+        }
+        let now = unix_now();
+        if log && !told {
+            if now < spec.genesis_time {
+                eprintln!("This network starts in {}. Waiting for the text of its first block; nothing can be mined until it is published.", in_words(spec.genesis_time - now));
+            } else {
+                eprintln!("Waiting for the text of this network's first block. If you have it as a file, stop and give it with --start FILE.");
+                for problem in &problems {
+                    eprintln!("  {problem}");
+                }
+            }
+            told = true;
+        }
+        std::thread::sleep(Duration::from_secs(start::ask_again_in(spec.genesis_time, now)));
+    }
+}
+
+/// A length of time as people say it, to the nearest part that matters.
+fn in_words(secs: u64) -> String {
+    match secs {
+        0..=119 => format!("{secs} seconds"),
+        120..=7199 => format!("{} minutes", secs / 60),
+        7200..=172_799 => format!("{} hours", secs / 3600),
+        _ => format!("{} days", secs / 86_400),
     }
 }
 
