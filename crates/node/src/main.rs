@@ -470,11 +470,17 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         // What would stop the node once the text is there is found out now: a data folder that
         // cannot be made, or an address something else (most often another node) already listens on.
         std::fs::create_dir_all(&data_dir).map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
+        // A folder that is there need not be one this user may write to.
+        let trial = data_dir.join("start.json.part");
+        std::fs::write(&trial, b"").and_then(|()| std::fs::remove_file(&trial)).map_err(|e| format!("cannot write in {}: {e}", data_dir.display()))?;
+        // All held until every one is tried, so that two options given the same address are caught too.
+        let mut held = Vec::new();
         for (addr, what) in [(config.listen, "--listen"), (Some(rpc), "--rpc"), (explorer_addr, "--explorer")] {
             if let Some(addr) = addr {
-                std::net::TcpListener::bind(addr).map_err(|e| format!("{what} {addr} cannot be used: {e}"))?;
+                held.push(std::net::TcpListener::bind(addr).map_err(|e| format!("{what} {addr} cannot be used: {e}"))?);
             }
         }
+        drop(held);
     }
     let spec = if spec.start.is_some() { with_start_text(spec, &data_dir, args.get("start"), config.log)? } else { spec };
     config.params = spec.to_params()?;

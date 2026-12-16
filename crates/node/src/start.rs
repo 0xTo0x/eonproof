@@ -148,7 +148,8 @@ fn parse_url(url: &str) -> Result<(String, u16, String), String> {
 }
 
 /// The body of a small page fetched over plain HTTP. `timeout` is for the
-/// whole of it, from looking the name up to the last byte: a place that
+/// whole of it, from the first connection to the last byte (the system's
+/// lookup of the name comes before and cannot be cut short from here): a place that
 /// answers a little at a time is given up on like one that does not answer,
 /// so that the places after it are asked.
 fn get(url: &str, timeout: Duration) -> Result<String, String> {
@@ -195,6 +196,11 @@ fn get_from(addrs: &[std::net::SocketAddr], host: &str, port: u16, path: &str, t
         if reply.len() > MAX_REPLY {
             return Err("the answer is too long to be the text".into());
         }
+        // All of it is here once the length the place gave is: a place that then leaves the
+        // connection open, or closes it roughly, has still answered.
+        if whole_by_length(&reply) {
+            break;
+        }
     }
     let split = reply.windows(4).position(|w| w == b"\r\n\r\n").ok_or("the answer is not a web page")?;
     let head = String::from_utf8_lossy(&reply[..split]).to_ascii_lowercase();
@@ -204,8 +210,21 @@ fn get_from(addrs: &[std::net::SocketAddr], host: &str, port: u16, path: &str, t
         return Err(if status == "404" || status == "403" { "not published yet".into() } else { format!("it answered {status}") });
     }
     let body = &reply[split + 4..];
+    // No more of it than the place said there was.
+    let body = match head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(length) if length <= body.len() => &body[..length],
+        _ => body,
+    };
     let body = if head.lines().any(|l| l.starts_with("transfer-encoding:") && l.contains("chunked")) { unchunk(body)? } else { body.to_vec() };
     String::from_utf8(body).map_err(|_| "the answer is not text".into())
+}
+
+/// True once `reply` holds a head that gives the body's length and a body of at least that length.
+fn whole_by_length(reply: &[u8]) -> bool {
+    let Some(split) = reply.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&reply[..split]).to_ascii_lowercase();
+    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok());
+    length.is_some_and(|length| reply.len() - (split + 4) >= length)
 }
 
 /// A body sent in pieces, each after its length in hexadecimal, put back together.
@@ -395,6 +414,23 @@ mod tests {
         let began = Instant::now();
         assert_eq!(get_from(&[silent, at], "example", at.port(), "/", Duration::from_secs(4)).unwrap(), "here");
         assert!(began.elapsed() < Duration::from_secs(4));
+    }
+
+    /// A place that has sent all it said it would has answered, though it leaves the connection open.
+    #[test]
+    fn a_page_is_whole_once_its_length_is_in_though_the_connection_stays_open() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.write_all(page("here").as_bytes());
+            std::thread::sleep(Duration::from_secs(30));
+        });
+        let began = Instant::now();
+        assert_eq!(get(&format!("http://{at}/"), Duration::from_secs(5)).unwrap(), "here");
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert!(!whole_by_length(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nher"));
+        assert!(!whole_by_length(b"HTTP/1.1 200 OK\r\n\r\nhere"));
     }
 
     #[test]
