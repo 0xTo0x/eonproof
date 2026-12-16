@@ -417,12 +417,16 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         (None, None) => return Err("say which network to join: --network testnet, or --chain FILE for a private one".into()),
     };
     let data_dir = PathBuf::from(args.get("data").unwrap_or("data"));
-    let spec = if spec.start.is_some() { with_start_text(spec, &data_dir, args.get("start"), !args.flag("quiet"))? } else { spec };
-    let params = spec.to_params()?;
+    if spec.start.is_none() && args.get("start").is_some() {
+        return Err("--start: this network's first block is fixed by its settings; it takes no text".into());
+    }
+    // A network waiting for its first block's text is checked, and every option read, before the
+    // wait: a mistake must stop the node now, not at the start. The stand-in text is replaced below.
+    spec.check_before_start()?;
+    let params = if spec.awaits_start() { ChainSpec { genesis_message: "-".into(), ..spec.clone() }.to_params()? } else { spec.to_params()? };
     // From here on addresses are read and shown the way this network writes them.
     spec.announce()?;
     let mut config = NodeConfig::new(params);
-    config.data_dir = Some(data_dir);
     config.listen = Some(parse_addr(args.get("listen").unwrap_or(DEFAULT_LISTEN), "--listen")?);
     for peer in args.all("peer") {
         let (addr, node_id) = match peer.split_once('@') {
@@ -461,6 +465,9 @@ fn cmd_node(args: &Args) -> Result<(), String> {
         eprintln!("         anyone who can reach it can use this node. Put it behind a firewall or proxy.");
     }
 
+    let spec = if spec.start.is_some() { with_start_text(spec, &data_dir, args.get("start"), config.log)? } else { spec };
+    config.params = spec.to_params()?;
+    config.data_dir = Some(data_dir);
     let handle = node::start(config).map_err(|e| format!("cannot start node: {e}"))?;
     let stop = Arc::new(AtomicBool::new(false));
     let (rpc_bound, _server) =
@@ -499,32 +506,38 @@ fn cmd_node(args: &Args) -> Result<(), String> {
 /// A network that takes its first block's text when it starts, with the text
 /// in: from `given` (a file somebody handed over), from the data folder if it
 /// was there before, or from where the network publishes it, waiting for as
-/// long as that takes. The text is kept in the data folder once it is known.
+/// long as that takes. Once known, the text is kept in the data folder, and
+/// beside it a chain file with the text in, for the commands that take one.
 fn with_start_text(spec: ChainSpec, data_dir: &std::path::Path, given: Option<&str>, log: bool) -> Result<ChainSpec, String> {
+    // The text this folder already runs on, if it has one that passes. A file that does not pass is not
+    // this network's text, however it got there, and counts for nothing.
+    let kept = start::saved(data_dir).and_then(|signed| spec.started(&signed).ok());
     let keep = |signed: &SignedMessage| -> Result<ChainSpec, String> {
         let started = spec.started(signed)?;
-        if spec.awaits_start() {
+        // Two texts are two networks, and the blocks in this folder belong to the first.
+        if kept.as_ref().is_some_and(|kept| kept.genesis_message != started.genesis_message) {
+            return Err(format!("this data folder is already on the network that started with another text (\"{}\"). A different text is a different network: use another --data folder for it", kept.as_ref().map(|k| k.genesis_message.as_str()).unwrap_or_default()));
+        }
+        if kept.is_none() {
             start::save(data_dir, signed)?;
         }
+        started.save(&data_dir.join("chain.json"))?;
         Ok(started)
     };
     if let Some(path) = given {
         return keep(&SignedMessage::load(&PathBuf::from(path))?).map_err(|e| format!("--start {path}: {e}"));
     }
+    if let Some(kept) = &kept {
+        return Ok(kept.clone());
+    }
     if !spec.awaits_start() {
         return Ok(spec);
     }
-    if let Some(signed) = start::saved(data_dir) {
-        // A file that does not pass is not this network's text, however it got there: ask again.
-        if let Ok(started) = keep(&signed) {
-            return Ok(started);
-        }
-    }
     let rules = spec.start.clone().expect("checked by the caller");
     if rules.urls.is_empty() {
-        return Err(format!("{} Give it with --start FILE once it is published.", eonproof::spec::NOT_STARTED));
+        return Err("this network has not started, or its chain file names no place to fetch the text of its first block from. Give the text with --start FILE once it is published.".into());
     }
-    let mut told = false;
+    let (mut told_early, mut told_late) = (false, false);
     loop {
         let (found, problems) = start::fetch(&rules.urls, Duration::from_secs(10), |signed| rules.text(signed));
         if let Some(signed) = found {
@@ -535,16 +548,17 @@ fn with_start_text(spec: ChainSpec, data_dir: &std::path::Path, given: Option<&s
             return Ok(started);
         }
         let now = unix_now();
-        if log && !told {
-            if now < spec.genesis_time {
-                eprintln!("This network starts in {}. Waiting for the text of its first block; nothing can be mined until it is published.", in_words(spec.genesis_time - now));
-            } else {
-                eprintln!("Waiting for the text of this network's first block. If you have it as a file, stop and give it with --start FILE.");
-                for problem in &problems {
-                    eprintln!("  {problem}");
-                }
+        if log && now < spec.genesis_time && !told_early {
+            eprintln!("This network starts in {}. Waiting for the text of its first block; nothing can be mined until it is published.", in_words(spec.genesis_time - now));
+            told_early = true;
+        }
+        // Said once the start has passed, to a node that was waiting before it as to one started after.
+        if log && now >= spec.genesis_time + 15 && !told_late {
+            eprintln!("The start time has passed and the text of this network's first block has not arrived. Still asking. If you have it as a file, stop and give it with --start FILE.");
+            for problem in &problems {
+                eprintln!("  {problem}");
             }
-            told = true;
+            told_late = true;
         }
         std::thread::sleep(Duration::from_secs(start::ask_again_in(spec.genesis_time, now)));
     }

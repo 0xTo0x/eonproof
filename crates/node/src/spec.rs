@@ -101,7 +101,8 @@ pub struct ChainSpec {
 }
 
 /// What a network that is waiting for its first block's text answers to anything that needs its first block.
-pub const NOT_STARTED: &str = "this network has not started: the text of its first block is published at its start time, and until then there is nothing to build on";
+pub const NOT_STARTED: &str = "this chain file has no first block: the network's first text is published at its start time, and until then there is nothing to build on. \
+     Once it has started, use the chain file a node keeps in its data folder (chain.json), which has the text in it";
 
 fn default_prefix() -> String {
     ADDRESS_PREFIX.to_string()
@@ -151,6 +152,16 @@ impl ChainSpec {
         self.start.is_some() && self.genesis_message.is_empty()
     }
 
+    /// Refuses a waiting network whose settings could not make a network
+    /// whatever text it was given: everything `to_params` checks, checked
+    /// before the text is there.
+    pub fn check_before_start(&self) -> Result<(), String> {
+        if !self.awaits_start() {
+            return self.to_params().map(|_| ());
+        }
+        ChainSpec { genesis_message: "-".into(), ..self.clone() }.to_params().map(|_| ())
+    }
+
     /// This network with its first block's text put in, if `signed` is that
     /// text as the network requires it. A network that already has its text
     /// takes the same one again and no other.
@@ -170,7 +181,7 @@ impl ChainSpec {
             return Err(NOT_STARTED.into());
         }
         if let Some(start) = &self.start {
-            start.signer()?;
+            start.check()?;
         }
         if !valid_address_prefix(&self.address_prefix) {
             return Err("address_prefix must be 1 to 8 lowercase letters".into());
@@ -326,6 +337,18 @@ mod tests {
         let mut bad = started.clone();
         bad.start.as_mut().unwrap().signer = "ep00".into();
         assert!(bad.to_params().is_err());
+        // And a waiting network is checked without its text: what could never start is refused before the wait.
+        waiting.check_before_start().unwrap();
+        plain.check_before_start().unwrap();
+        let mut bad = waiting.clone();
+        bad.start.as_mut().unwrap().signer = "ep00".into();
+        assert!(bad.check_before_start().unwrap_err().contains("signer"));
+        let mut bad = waiting.clone();
+        bad.min_difficulty = 0;
+        assert!(bad.check_before_start().is_err());
+        let mut bad = waiting.clone();
+        bad.start.as_mut().unwrap().urls = vec!["https://example.com/start.json".into()];
+        assert!(bad.check_before_start().is_err());
     }
 }
 
