@@ -117,6 +117,14 @@ pub fn by_identity(genesis: &str, chain_id: u32) -> Option<&'static Known> {
     KNOWN.iter().find(|k| k.built_in().chain_id == chain_id && k.genesis().as_deref() == Some(genesis))
 }
 
+/// True if `chain_id` is that of a known network whose coins have value,
+/// whether or not this process can tell which network a node is on. For
+/// refusing what must never happen on such a network: a wrong yes costs
+/// nothing there, a wrong no gives coins away.
+pub fn has_value(chain_id: u32) -> bool {
+    KNOWN.iter().any(|k| !k.test && k.built_in().chain_id == chain_id)
+}
+
 /// The signed text of the first block of the network this process runs, if
 /// it took one: what a node hands to those who ask, so that they can check
 /// for themselves which network it is on.
@@ -235,6 +243,10 @@ mod tests {
         assert_eq!(got, want);
         assert_eq!(got.retarget_at(1), Some(3600));
         assert!(got.max_supply() <= 21_000_000 * u128::from(COIN) && got.max_supply() > 20_999_980 * u128::from(COIN));
+
+        // What must never run on a network with value is refused by the chain id, with no text learned.
+        assert!(has_value(spec.chain_id));
+        assert!(!has_value(by_name("testnet").unwrap().built_in().chain_id) && !has_value(7));
 
         // A text from anyone but the named address is not learned.
         use eonproof_core::sig::{Scheme, SecretKey};

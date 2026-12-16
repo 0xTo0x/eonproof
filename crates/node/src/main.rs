@@ -654,9 +654,16 @@ fn cmd_block(args: &Args) -> Result<(), String> {
 /// The network the user said they mean, as genesis hash and chain id.
 fn expected_network(args: &Args, rpc: Option<SocketAddr>) -> Result<Option<(String, u32)>, String> {
     Ok(match (args.get("chain"), args.get("network")) {
+        // A text given is a check asked for: it is never left unread.
+        (None, None) if args.get("start").is_some() => return Err("--start goes with --network NAME or --chain FILE: the network whose first block's text it is".into()),
         (None, None) => None,
         (Some(path), _) => {
-            let params = ChainSpec::load(&PathBuf::from(path))?.to_params()?;
+            let spec = ChainSpec::load(&PathBuf::from(path))?;
+            let spec = match args.get("start") {
+                Some(text) => spec.started(&SignedMessage::load(&PathBuf::from(text))?).map_err(|e| format!("--start {text}: {e}"))?,
+                None => spec,
+            };
+            let params = spec.to_params()?;
             Some((eonproof_core::chain::genesis_block(&params).0.hash().to_hex(), params.chain_id))
         }
         (None, Some(name)) => {
@@ -675,7 +682,17 @@ fn expected_network(args: &Args, rpc: Option<SocketAddr>) -> Result<Option<(Stri
             {
                 known.learn(&signed).map_err(|e| format!("the node at {rpc} is not on {}: {e}; nothing was signed", known.title))?;
             }
-            Some((known.genesis().ok_or_else(|| known.not_started())?, known.spec().chain_id))
+            let genesis = known.genesis().ok_or_else(|| match rpc {
+                _ if unix_now() < known.start_time() => known.not_started(),
+                // After the start the network is there; what is missing is its text, here.
+                Some(rpc) => format!(
+                    "this build does not carry the text of {}'s first block, and the node at {rpc} did not give it, so there is no telling here whether it is on {}. \
+                     A node run with --network {name} gives it; nothing was signed",
+                    known.title, known.title
+                ),
+                None => format!("this build does not carry the text of {}'s first block. Give the published text with --start FILE", known.title),
+            })?;
+            Some((genesis, known.spec().chain_id))
         }
     })
 }
@@ -1259,8 +1276,9 @@ fn cmd_faucet(args: &Args) -> Result<(), String> {
     let status = call(rpc, "GET", "/status", "")?;
     let genesis = status["genesis"].as_str().ok_or("the node did not say which network it is on")?.to_string();
     let chain_id = status["chain_id"].as_u64().and_then(|id| u32::try_from(id).ok()).ok_or("the node did not say which network it is on")?;
-    // Giving coins away is for networks where they are worth nothing.
-    if networks::by_identity(&genesis, chain_id).is_some_and(|known| !known.test) {
+    // Giving coins away is for networks where they are worth nothing. Judged by the chain id alone: a
+    // network with value may have no genesis hash this build can work out, and must be refused all the same.
+    if networks::has_value(chain_id) || networks::by_identity(&genesis, chain_id).is_some_and(|known| !known.test) {
         return Err("this network's coins have value; a faucet only runs on a test network".into());
     }
     let number = |name: &str, default: u64| -> Result<u64, String> {

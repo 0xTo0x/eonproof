@@ -849,7 +849,7 @@ what any other peer says, and every block is validated in full.
 
 ## 12. Not in this version
 
-Smart contracts, hardware-wallet support, and a mainnet parameter set.
+Smart contracts and hardware-wallet support.
 
 Two things once listed here are built: accounts held by several keys (section
 4, "Accounts with several keys") and proofs for wallets that keep only headers
