@@ -777,7 +777,7 @@ fn explorer_links_go_only_to_the_networks_own_explorer() {
     let app = temp_app("explorer-links");
     assert!(explorer_page(&app, "block", "5").unwrap_err().contains("not connected"));
     let testnet = networks::by_name("testnet").unwrap();
-    app.lock().unwrap().settings.network = Some(Network { genesis: testnet.genesis(), chain_id: testnet.spec().chain_id });
+    app.lock().unwrap().settings.network = Some(Network { genesis: testnet.genesis().unwrap(), chain_id: testnet.spec().chain_id });
     let tx = "AB".repeat(32);
     assert_eq!(explorer_page(&app, "tx", &tx).unwrap(), format!("https://explorer.testnet.eonproof.com/tx/{}", tx.to_lowercase()));
     assert_eq!(explorer_page(&app, "block", "501").unwrap(), "https://explorer.testnet.eonproof.com/block/501");
@@ -800,6 +800,10 @@ fn the_wallet_lists_the_official_networks_and_moves_between_them() {
     assert_eq!(choices.len(), networks::KNOWN.len());
     assert!(choices.iter().all(|c| !c.current), "a wallet using its own node has not chosen until it reaches one");
     assert!(switch_network_impl(&app, "no-such-network").is_err());
+    // Mainnet is listed, but until it has started there is nothing for a wallet to be on.
+    assert!(choices.iter().any(|c| c.name == "mainnet" && !c.test && !c.current));
+    assert!(switch_network_impl(&app, "mainnet").unwrap_err().contains("has not started"));
+    assert!(app.lock().unwrap().settings.network.is_none());
 
     // A wallet that was on some other network is moved, and the choice is saved.
     app.lock().unwrap().settings.network = Some(Network { genesis: "00".repeat(32), chain_id: 7 });
@@ -920,7 +924,7 @@ fn light_mode_against_a_server() {
     wait_for("the headers", || status()["tip_time"].as_u64().is_some_and(|at| at + 3600 > unix_now()));
     let now = status();
     println!("height {} after {:?}; tip {}; servers answering {}", now["height"], began.elapsed(), now["tip"], now["peers"]);
-    assert_eq!(now["genesis"], known.genesis());
+    assert_eq!(now["genesis"], known.genesis().unwrap());
     if let Ok(address) = std::env::var("LIGHT_ADDRESS") {
         let account = client::call(node.local, "GET", &format!("/account/{address}"), "").unwrap();
         println!("balance {} (nonce {}, key {}), proved at block {}", account["balance_coins"], account["nonce"], account["key_kind"], account["proved_at_height"]);

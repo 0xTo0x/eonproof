@@ -90,8 +90,11 @@ eonproof node --network testnet --data testnet-data     # add --mine ADDRESS to 
 eonproof address --wallet miner.wallet.json --network testnet
 ```
 
-The testnet's definition is built in. It follows the mainnet rules, its coins
-have no value, and its addresses start with `tep` so that they cannot be
+The testnet's definition is built in. It follows the mainnet rules with two
+differences that matter to anyone testing a payment tool on it: mainnet's
+least fee is 2 base units a byte where the testnet's is 1, and on mainnet
+every transaction must name the last block it is valid in, which the testnet
+does not yet insist on. Its coins have no value, and its addresses start with `tep` so that they cannot be
 mistaken for mainnet (`ep`) addresses. Watch it at
 <https://explorer.testnet.eonproof.com>.
 

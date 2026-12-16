@@ -1380,8 +1380,9 @@ pub struct NetworkChoice {
 }
 
 pub fn identity_of(known: &networks::Known) -> Reply<Network> {
-    let chain_id = known.spec().to_params()?.chain_id;
-    Ok(Network { genesis: known.genesis(), chain_id })
+    let chain_id = known.spec().chain_id;
+    // A network that has not started has no identity yet, and a wallet cannot be on it.
+    Ok(Network { genesis: known.genesis().ok_or_else(|| known.not_started())?, chain_id })
 }
 
 /// The official networks, and which one this wallet is on. A wallet that has
@@ -1392,7 +1393,7 @@ pub fn networks_impl(app: &App) -> Reply<Vec<NetworkChoice>> {
     let mut choices = Vec::new();
     for (i, known) in networks::KNOWN.iter().enumerate() {
         let current = match &pinned {
-            Some(pinned) => *pinned == identity_of(known)?,
+            Some(pinned) => identity_of(known).is_ok_and(|identity| *pinned == identity),
             None => i == 0 && inner.settings.builtin_node,
         };
         choices.push(NetworkChoice { name: known.name, title: known.title, test: known.test, current });
