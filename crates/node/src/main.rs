@@ -125,7 +125,7 @@ SIGNING AWAY FROM THE NETWORK, AND ACCOUNTS WITH SEVERAL KEYS
       wallet. --signer is only needed for an account's first transaction.
       The payment can go through for about a week of blocks and then no
       longer; --valid-for sets another number of blocks.
-  sign --wallet FILE --file FILE [--network NAME [--start FILE]]
+  sign --wallet FILE --file FILE [--network NAME | --chain FILE] [--start FILE]
       Show what FILE would do and add this wallet's signature to it. Needs no
       node and no connection: run it on the machine where the key is kept.
       --start gives the published text of the network's first block, for a
@@ -1278,7 +1278,7 @@ fn cmd_faucet(args: &Args) -> Result<(), String> {
     let chain_id = status["chain_id"].as_u64().and_then(|id| u32::try_from(id).ok()).ok_or("the node did not say which network it is on")?;
     // Giving coins away is for networks where they are worth nothing. Judged by the chain id alone: a
     // network with value may have no genesis hash this build can work out, and must be refused all the same.
-    if networks::has_value(chain_id) || networks::by_identity(&genesis, chain_id).is_some_and(|known| !known.test) {
+    if networks::has_value(chain_id) {
         return Err("this network's coins have value; a faucet only runs on a test network".into());
     }
     let number = |name: &str, default: u64| -> Result<u64, String> {

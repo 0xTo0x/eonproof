@@ -10,6 +10,10 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
   const [shown, setShown] = useState<HistoryTx | null>(null);
   const { names } = useNames(session.address);
 
+  // Waiting for a network to start: there is no balance and no history to show, only when it starts.
+  if (offline && overview.awaiting) {
+    return <Starting title={overview.awaiting.title} starts={overview.awaiting.starts} address={session.address} />;
+  }
   return (
     <div className="space-y-6">
       {offline && (
@@ -154,6 +158,50 @@ function ExplorerLink({
     >
       {children} ↗
     </button>
+  );
+}
+
+/** Shown in place of a balance while the wallet waits for a network to start. */
+function Starting({ title, starts, address }: { title: string; starts: number; address: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const left = Math.max(0, Math.floor(starts - now / 1000));
+  const parts: [number, string][] = [
+    [Math.floor(left / 86400), "days"],
+    [Math.floor(left / 3600) % 24, "hours"],
+    [Math.floor(left / 60) % 60, "minutes"],
+    [left % 60, "seconds"],
+  ];
+  const at = new Date(starts * 1000);
+  const local = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" }).format(at);
+  return (
+    <Card className="p-6 sm:p-8">
+      <p className="text-sm text-slate">{left > 0 ? `${title} starts in` : `${title} is starting`}</p>
+      {left > 0 ? (
+        <div className="mt-3 flex gap-6" role="timer" aria-label={`${title} starts in ${parts[0][0]} days and ${parts[1][0]} hours`}>
+          {parts.map(([value, unit]) => (
+            <div key={unit}>
+              <p className="font-display text-4xl font-extrabold tracking-tight tabular-nums">{String(value).padStart(2, "0")}</p>
+              <p className="text-xs text-slate">{unit}</p>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="mt-2 font-display text-2xl font-bold">Fetching the first block</p>
+      )}
+      <p className="mt-4 text-sm text-slate">{left > 0 ? `On ${local}.` : "This takes a moment. If it lasts, check your connection."}</p>
+      <p className="mt-4 max-w-2xl text-sm">
+        Nothing exists on {title} until then, for anyone: its first block is fixed at the start. This wallet connects by itself
+        when it does. Leave it open, or open it again then.
+      </p>
+      <div className="mt-5">
+        <p className="mb-1 text-sm text-slate">Your address on {title}, ready now</p>
+        <AddressBlock address={address} />
+      </div>
+    </Card>
   );
 }
 

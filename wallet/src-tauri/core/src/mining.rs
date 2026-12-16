@@ -28,6 +28,8 @@ impl Embedded {
         let spec = network.spec();
         let params = spec.to_params()?;
         spec.announce()?;
+        // Handed to whoever asks this node which network it is on.
+        eonproof::networks::set_current_start(network.text());
         let mut config = NodeConfig::new(params);
         config.data_dir = Some(dir.join("node").join(network.name));
         // Outbound connections only: a wallet should not open a port on its owner's computer.
