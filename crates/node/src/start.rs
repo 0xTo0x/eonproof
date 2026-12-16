@@ -178,14 +178,16 @@ fn get_from(addrs: &[std::net::SocketAddr], host: &str, port: u16, path: &str, t
     }
     let mut stream = stream.ok_or(refused)?;
     stream.set_write_timeout(Some(left()?)).map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(left()?)).map_err(|e| e.to_string())?;
     let named = if port == 80 { host.to_string() } else { format!("{host}:{port}") };
     let request = format!("GET {path} HTTP/1.1\r\nHost: {named}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).map_err(|e| format!("no answer: {e}"))?;
     let mut reply = Vec::new();
     let mut piece = [0u8; 4096];
     loop {
-        // Refused on some systems once the other side has hung up.
-        stream.set_read_timeout(Some(left()?)).map_err(|e| format!("the answer broke off: {e}"))?;
+        // Some systems refuse this once the other side has hung up, with what it sent still to be
+        // read. The time set the turn before then stands, and the read says if nothing is left.
+        let _ = stream.set_read_timeout(Some(left()?));
         match stream.read(&mut piece) {
             Ok(0) => break,
             Ok(n) => reply.extend_from_slice(&piece[..n]),
@@ -211,7 +213,7 @@ fn get_from(addrs: &[std::net::SocketAddr], host: &str, port: u16, path: &str, t
     }
     let body = &reply[split + 4..];
     // No more of it than the place said there was.
-    let body = match head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()) {
+    let body = match length_given(&head) {
         Some(length) if length <= body.len() => &body[..length],
         _ => body,
     };
@@ -223,8 +225,16 @@ fn get_from(addrs: &[std::net::SocketAddr], host: &str, port: u16, path: &str, t
 fn whole_by_length(reply: &[u8]) -> bool {
     let Some(split) = reply.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
     let head = String::from_utf8_lossy(&reply[..split]).to_ascii_lowercase();
-    let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok());
-    length.is_some_and(|length| reply.len() - (split + 4) >= length)
+    length_given(&head).is_some_and(|length| reply.len() - (split + 4) >= length)
+}
+
+/// The length of the body as the head (in lower case) gives it. A body sent
+/// in pieces has no such length, whatever the head says (RFC 9112, 6.3).
+fn length_given(head: &str) -> Option<usize> {
+    if head.lines().any(|l| l.starts_with("transfer-encoding:")) {
+        return None;
+    }
+    head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok())
 }
 
 /// A body sent in pieces, each after its length in hexadecimal, put back together.
@@ -431,6 +441,24 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(4));
         assert!(!whole_by_length(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nher"));
         assert!(!whole_by_length(b"HTTP/1.1 200 OK\r\n\r\nhere"));
+        // A page sent in pieces is read as pieces, though it gives a length as well.
+        let both = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhe\r\n2\r\nre\r\n0\r\n\r\n";
+        assert!(!whole_by_length(both.as_bytes()));
+        assert_eq!(get(&serve(vec![both.into()]), Duration::from_secs(5)).unwrap(), "here");
+        // A place that sends the whole page and hangs up without having read what was asked.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap();
+        let big = "x".repeat(11_000);
+        let sent = page(&big);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.write_all(sent.as_bytes());
+        });
+        match get(&format!("http://{at}/"), Duration::from_secs(5)) {
+            Ok(body) => assert_eq!(body, big),
+            // The reset may still win the race on some systems; what must not happen is the refused call being the reason.
+            Err(e) => assert!(!e.contains("Invalid argument"), "{e}"),
+        }
     }
 
     #[test]
