@@ -103,6 +103,12 @@ pub struct Settings {
     /// The pool last mined for (HOST:PORT). Empty means mining alone.
     #[serde(default)]
     mine_pool: String,
+    /// The name of a network the wallet has chosen that has not started: its
+    /// first block's text is not published yet, so it has no identity to put
+    /// in `network`. The built-in node waits for the text and then moves the
+    /// wallet there (see `await_start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awaiting: Option<String>,
 }
 
 pub fn yes() -> bool {
@@ -111,7 +117,7 @@ pub fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, builtin_node: true, light: false, light_servers: Vec::new(), mine_cpu: true, mine_threads: 0, mine_gpu: false, mine_pool: String::new() }
+        Settings { node: DEFAULT_NODE.into(), explorer: String::new(), network: None, awaiting: None, builtin_node: true, light: false, light_servers: Vec::new(), mine_cpu: true, mine_threads: 0, mine_gpu: false, mine_pool: String::new() }
     }
 }
 
@@ -357,11 +363,15 @@ impl App {
     }
 
     fn save_settings(&self, settings: &Settings) -> Reply<()> {
-        let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-        let path = self.dir.join("settings.json");
-        let tmp = self.dir.join("settings.json.tmp");
-        std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("cannot save settings: {e}"))
+        save_settings_in(&self.dir, settings)
     }
+}
+
+fn save_settings_in(dir: &std::path::Path, settings: &Settings) -> Reply<()> {
+    let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let path = dir.join("settings.json");
+    let tmp = dir.join("settings.json.tmp");
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| format!("cannot save settings: {e}"))
 }
 
 impl Inner {
@@ -391,8 +401,19 @@ impl Inner {
             BuiltIn::Running(node) => Ok(node.rpc),
             BuiltIn::Light(light) => Ok(light.local),
             BuiltIn::Failed(problem) => Err(problem.clone()),
-            BuiltIn::Off | BuiltIn::Starting => Err(NODE_STARTING.into()),
+            BuiltIn::Off | BuiltIn::Starting => Err(match self.awaited() {
+                Some(known) => waiting_for(known),
+                None => NODE_STARTING.into(),
+            }),
         }
+    }
+
+    /// The network whose start this wallet's built-in node is waiting for, if it is.
+    fn awaited(&self) -> Option<&'static networks::Known> {
+        if !self.settings.builtin_node {
+            return None;
+        }
+        networks::by_name(self.settings.awaiting.as_deref()?).ok().filter(|known| known.awaits_start())
     }
 
     /// The explorer interface used to list past payments; empty for none.
@@ -1077,20 +1098,40 @@ pub fn set_light_servers_impl(app: &App, servers: Vec<String>) -> Reply<Settings
 /// Starts the node inside the wallet, if it should run and is not running.
 /// Returns at once; the node comes up in the background.
 pub fn start_builtin(app: &App) {
-    let (network, light, servers, start) = {
+    let (network, awaiting, light, servers, start) = {
         let Ok(mut inner) = app.lock() else { return };
         if !inner.settings.builtin_node || matches!(inner.builtin, BuiltIn::Starting | BuiltIn::Running(_) | BuiltIn::Light(_)) {
             return;
         }
         inner.builtin = BuiltIn::Starting;
         inner.builtin_start += 1;
-        (inner.settings.network.clone(), inner.settings.light, inner.settings.light_servers.clone(), inner.builtin_start)
+        // A wallet that has never chosen starts on the network a new wallet belongs on. If that one
+        // has no first block in this build, the choice is written down so that the wait is shown.
+        if inner.settings.network.is_none() && inner.settings.awaiting.is_none() && first_network().awaits_start() {
+            let settings = Settings { awaiting: Some(first_network().name.into()), ..inner.settings.clone() };
+            if app.save_settings(&settings).is_ok() {
+                inner.settings = settings;
+            }
+        }
+        (inner.settings.network.clone(), inner.settings.awaiting.clone(), inner.settings.light, inner.settings.light_servers.clone(), inner.builtin_start)
     };
     let (shared, turn, dir) = (app.inner.clone(), app.builtin_turn.clone(), app.dir.clone());
+    let waiting = shared.clone();
     let open = move || {
-        // The network this wallet has been using; a new wallet starts on the first one known.
-        let known = match &network {
-            None => networks::KNOWN.first(),
+        // A network chosen before it started: wait for the text of its first block, then move there.
+        if let Some(known) = awaiting.as_deref().and_then(|name| networks::by_name(name).ok()) {
+            let _ = known.spec().announce();
+            let wanted = || waiting.lock().is_ok_and(|inner| matches!(inner.builtin, BuiltIn::Starting) && inner.builtin_start == start);
+            let fetch = |rules: &eonproof::start::Start| eonproof::start::fetch(&rules.urls, Duration::from_secs(5), |signed| rules.text(signed)).0;
+            if !await_start(known, &dir.join("node").join(known.name), &wanted, &fetch, Duration::from_secs(1)) {
+                return Err("The wait for the network to start was called off.".into());
+            }
+            settle(&waiting, &dir, known, start)?;
+        }
+        // The network this wallet has been using; a new wallet starts on the first one.
+        let pinned = if awaiting.is_some() { waiting.lock().ok().and_then(|inner| inner.settings.network.clone()) } else { network.clone() };
+        let known = match &pinned {
+            None => Some(first_network()),
             Some(pinned) => networks::by_identity(&pinned.genesis, pinned.chain_id),
         };
         match known {
@@ -1107,6 +1148,75 @@ pub fn start_builtin(app: &App) {
             inner.builtin = BuiltIn::Failed("The built-in node could not start.".into());
         }
     }
+}
+
+/// The network a wallet that has never chosen is put on: the one whose coins
+/// have value, from the moment it starts; until then the first test network.
+pub fn first_network() -> &'static networks::Known {
+    let now = eonproof::node::unix_now();
+    networks::KNOWN.iter().find(|known| !known.test && now >= known.start_time()).unwrap_or(&networks::KNOWN[0])
+}
+
+/// What the wallet says while its built-in node waits for `known` to start.
+fn waiting_for(known: &networks::Known) -> String {
+    if eonproof::node::unix_now() < known.start_time() {
+        format!("{} has not started yet. The wallet is waiting and will connect by itself when it does.", known.title)
+    } else {
+        format!("{} is starting. The wallet is fetching the text of its first block and will connect by itself.", known.title)
+    }
+}
+
+/// Waits until `known` has its first block's text: kept in `folder` from an
+/// earlier run, or fetched (`fetch`) from where the network publishes it,
+/// asked again as `start::ask_again_in` says. The text is checked against the
+/// network's own settings whoever sent it, and kept in `folder` once taken.
+/// Gives up, with false, as soon as `wanted` says the wait was called off;
+/// `step` is how often that is looked at while nothing else is happening.
+pub fn await_start(
+    known: &networks::Known,
+    folder: &std::path::Path,
+    wanted: &dyn Fn() -> bool,
+    fetch: &dyn Fn(&eonproof::start::Start) -> Option<eonproof::message::SignedMessage>,
+    step: Duration,
+) -> bool {
+    loop {
+        // A file that does not pass is not this network's text, however it got there.
+        if let Some(kept) = eonproof::start::saved(folder) {
+            let _ = known.learn(&kept);
+        }
+        let Some(rules) = known.start_rules() else { return true };
+        if !wanted() {
+            return false;
+        }
+        if let Some(signed) = fetch(&rules)
+            && known.learn(&signed).is_ok()
+        {
+            let _ = eonproof::start::save(folder, &signed);
+            return true;
+        }
+        let pause = Duration::from_secs(eonproof::start::ask_again_in(known.start_time(), eonproof::node::unix_now()));
+        let until = Instant::now() + pause;
+        while Instant::now() < until {
+            if !wanted() {
+                return false;
+            }
+            std::thread::sleep(step.min(pause));
+        }
+    }
+}
+
+/// Moves the wallet to `known`, which it was waiting for and which now has
+/// its first block, if start number `start` is still the one wanted.
+fn settle(shared: &Mutex<Inner>, dir: &std::path::Path, known: &'static networks::Known, start: u64) -> Reply<()> {
+    let identity = identity_of(known)?;
+    let mut inner = shared.lock().map_err(|_| "The wallet's state is broken.".to_string())?;
+    if !(matches!(inner.builtin, BuiltIn::Starting) && inner.builtin_start == start) {
+        return Err("The wait for the network to start was called off.".into());
+    }
+    let settings = Settings { network: Some(identity), awaiting: None, ..inner.settings.clone() };
+    save_settings_in(dir, &settings)?;
+    inner.settings = settings;
+    Ok(())
 }
 
 /// Runs start number `start` of the built-in node when no other start is at work, and only if it is still the one
@@ -1375,8 +1485,10 @@ pub struct NetworkChoice {
     title: &'static str,
     /// True when this network's coins are worth nothing.
     test: bool,
-    /// True for the network this wallet is on.
+    /// True for the network this wallet is on, or is waiting for the start of.
     current: bool,
+    /// When this network starts (seconds since 1970), while this build has no first block for it.
+    starts: Option<u64>,
 }
 
 pub fn identity_of(known: &networks::Known) -> Reply<Network> {
@@ -1391,12 +1503,14 @@ pub fn networks_impl(app: &App) -> Reply<Vec<NetworkChoice>> {
     let inner = app.lock()?;
     let pinned = inner.settings.network.clone();
     let mut choices = Vec::new();
-    for (i, known) in networks::KNOWN.iter().enumerate() {
-        let current = match &pinned {
-            Some(pinned) => identity_of(known).is_ok_and(|identity| *pinned == identity),
-            None => i == 0 && inner.settings.builtin_node,
+    for known in networks::KNOWN {
+        let current = match (&inner.settings.awaiting, &pinned) {
+            (Some(awaiting), _) if inner.settings.builtin_node => awaiting == known.name,
+            (_, Some(pinned)) => identity_of(known).is_ok_and(|identity| *pinned == identity),
+            (_, None) => inner.settings.builtin_node && first_network().name == known.name,
         };
-        choices.push(NetworkChoice { name: known.name, title: known.title, test: known.test, current });
+        let starts = known.awaits_start().then(|| known.start_time());
+        choices.push(NetworkChoice { name: known.name, title: known.title, test: known.test, current, starts });
     }
     Ok(choices)
 }
@@ -1407,15 +1521,42 @@ pub fn networks_impl(app: &App) -> Reply<Vec<NetworkChoice>> {
 /// is started again on the new network.
 pub fn switch_network_impl(app: &App, name: &str) -> Reply<Settings> {
     let known = networks::by_name(name)?;
+    // A network that has not started has no identity to move to. The wallet is put down as waiting
+    // for it, and its built-in node moves it there when the network starts.
+    if known.awaits_start() {
+        {
+            let inner = app.lock()?;
+            if !inner.settings.builtin_node {
+                return Err(format!("{} You can move this wallet there once it has started, or turn the built-in node on to have it wait.", known.not_started()));
+            }
+            if inner.settings.awaiting.as_deref() == Some(known.name) {
+                return Ok(inner.settings.clone());
+            }
+        }
+        stop_builtin(app);
+        let settings = {
+            let mut inner = app.lock()?;
+            let settings = Settings { network: None, awaiting: Some(known.name.into()), ..inner.settings.clone() };
+            app.save_settings(&settings)?;
+            inner.settings = settings.clone();
+            settings
+        };
+        let _ = known.spec().announce();
+        start_builtin(app);
+        return Ok(settings);
+    }
     let wanted = identity_of(known)?;
-    if app.lock()?.settings.network.as_ref() == Some(&wanted) {
-        return Ok(app.lock()?.settings.clone());
+    {
+        let inner = app.lock()?;
+        if inner.settings.network.as_ref() == Some(&wanted) && inner.settings.awaiting.is_none() {
+            return Ok(inner.settings.clone());
+        }
     }
     // Nothing of the old network may still be running when the wallet starts signing for the new one.
     stop_builtin(app);
     let settings = {
         let mut inner = app.lock()?;
-        let settings = Settings { network: Some(wanted.clone()), ..inner.settings.clone() };
+        let settings = Settings { network: Some(wanted.clone()), awaiting: None, ..inner.settings.clone() };
         app.save_settings(&settings)?;
         inner.settings = settings.clone();
         settings
@@ -1473,6 +1614,15 @@ pub struct Overview {
     behind: bool,
     /// Accounts of this recovery phrase found on the chain and added since the wallet was opened.
     found_accounts: Vec<String>,
+    /// Set while the wallet waits for a network to start: what it is called and when it starts.
+    awaiting: Option<Awaiting>,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Awaiting {
+    title: &'static str,
+    /// Seconds since 1970.
+    starts: u64,
 }
 
 impl Overview {
@@ -1502,6 +1652,7 @@ impl Overview {
             light: false,
             behind: false,
             found_accounts: Vec::new(),
+            awaiting: None,
         }
     }
 }
@@ -1556,7 +1707,10 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
         match inner.node() {
             Ok(node) => (address, node, inner.explorer()),
             // The built-in node is not up (yet): say so on the balance screen.
-            Err(problem) if inner.settings.builtin_node => return Ok(Overview::offline(problem)),
+            Err(problem) if inner.settings.builtin_node => {
+                let awaiting = inner.awaited().map(|known| Awaiting { title: known.title, starts: known.start_time() });
+                return Ok(Overview { awaiting, ..Overview::offline(problem) });
+            }
             Err(problem) => return Err(problem),
         }
     };
@@ -1605,6 +1759,7 @@ pub fn overview_impl(app: &App) -> Reply<Overview> {
         }
     };
     Ok(Overview {
+        awaiting: None,
         connected: true,
         problem: None,
         balance: account["balance_coins"].as_str().unwrap_or("0").to_string(),
@@ -2015,9 +2170,17 @@ impl App {
         if light_only {
             (settings.builtin_node, settings.light) = (true, true);
         }
+        // A network that took its first block's text when it started is known again from the text kept on disk.
+        for known in networks::KNOWN {
+            if let Some(kept) = eonproof::start::saved(&dir.join("node").join(known.name)) {
+                let _ = known.learn(&kept);
+            }
+        }
         // Addresses look right from the first screen, before any node has answered.
         if let Some(network) = &settings.network {
             show_addresses_for(&network.genesis, network.chain_id, None);
+        } else if let Some(known) = settings.awaiting.as_deref().and_then(|name| networks::by_name(name).ok()) {
+            let _ = known.spec().announce();
         }
         let app = App { dir, inner: Arc::new(Mutex::new(Inner { light_only, ..Inner::new(settings) })), builtin_turn: Arc::default() };
         lock_when_idle(Arc::downgrade(&app.inner));

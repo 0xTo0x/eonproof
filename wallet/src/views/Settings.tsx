@@ -216,10 +216,13 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
               <div key={n.name} className="flex items-center justify-between gap-4 rounded-lg border border-ink/10 px-4 py-3">
                 <div>
                   <p className="font-semibold">{n.title}</p>
-                  <p className="text-slate">{n.test ? "For trying things out. Its coins have no value." : "The real network."}</p>
+                  <p className="text-slate">
+                    {n.test ? "For trying things out. Its coins have no value." : "The real network."}
+                    {n.starts !== null && ` Starts ${startDay(n.starts)}.`}
+                  </p>
                 </div>
                 {n.current ? (
-                  <span className="text-slate">In use</span>
+                  <span className="text-slate">{n.starts !== null ? "Waiting for the start" : "In use"}</span>
                 ) : (
                   <Button variant="quiet" onClick={() => setMoveTo(n)}>
                     Switch to {n.title}
@@ -235,7 +238,9 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
             <div className="space-y-3">
               <Alert tone="caution">
                 Your addresses and keys stay the same. Balances and history are separate on each network, and mining stops.
-                {settings.builtin_node
+                {moveTo.starts !== null
+                  ? ` ${moveTo.title} has not started: the wallet will wait and connect by itself when it does, and until then it shows no balance. You can switch back at any time.`
+                  : settings.builtin_node
                   ? settings.light
                     ? ` The wallet will fetch ${moveTo.title}'s block headers before balances show.`
                     : ` The built-in node will download ${moveTo.title} before balances show.`
@@ -255,7 +260,11 @@ export function SettingsView({ session, overview, onChanged }: { session: Sessio
           {settings.builtin_node ? (
             <>
               <p className="text-base font-semibold">
-                {overview?.connected ? `${overview.network}${overview.chain_tag ? ` · ${overview.chain_tag}` : ""}` : "Connecting…"}
+                {overview?.connected
+                  ? `${overview.network}${overview.chain_tag ? ` · ${overview.chain_tag}` : ""}`
+                  : overview?.awaiting
+                    ? `Waiting for ${overview.awaiting.title} to start`
+                    : "Connecting…"}
               </p>
               <p className="text-slate">
                 The built-in node joins this network and the wallet signs for no other.
@@ -567,4 +576,9 @@ function RecoveryPhrase({ session }: { session: Session }) {
       )}
     </div>
   );
+}
+
+/** A start time as a day and a time in UTC, the way it was announced. */
+function startDay(starts: number): string {
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC", timeZoneName: "short" }).format(new Date(starts * 1000));
 }

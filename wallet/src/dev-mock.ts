@@ -3,6 +3,10 @@
 // It is loaded only in development builds outside the app; see main.tsx.
 import { mockIPC } from "@tauri-apps/api/mocks";
 
+// Mainnet's start, and whether the made-up wallet has been moved there to wait for it.
+const MAINNET_STARTS = Date.UTC(2027, 0, 3, 18, 15, 0) / 1000;
+let awaiting = false;
+
 const address = "ep7e247687124bcb5716653ecb3e9ebd309eca146fec7ab7ebab3775946d197b35deeb3fc9";
 const friend = "epa6e88fad1968dee8870a8a0d5629b0200c07ecaa5d15584fcde185d30bdfbbc5de7b30b0";
 let open = false;
@@ -159,8 +163,13 @@ mockIPC(async (command, args) => {
     case "activity":
       return null;
     case "list_networks":
-      return [{ name: "testnet", title: "Testnet", test: true, current: true }];
+      return [
+        { name: "testnet", title: "Testnet", test: true, current: !awaiting, starts: null },
+        { name: "mainnet", title: "Eonproof", test: false, current: awaiting, starts: MAINNET_STARTS },
+      ];
     case "switch_network":
+      awaiting = (args as { name: string }).name === "mainnet";
+      return { node: "127.0.0.1:8645", explorer: "127.0.0.1:8646", builtin_node: true, light: false, light_servers: [], network: null };
     case "get_settings":
     case "set_settings":
     case "forget_network":
@@ -191,7 +200,9 @@ mockIPC(async (command, args) => {
     case "check_address":
       return /^t?ep[0-9a-f]{72}$/.test(a.address.trim());
     case "overview":
+      if (awaiting) return { connected: false, problem: "Eonproof has not started yet. The wallet is waiting and will connect by itself when it does.", awaiting: { title: "Eonproof", starts: MAINNET_STARTS } };
       return {
+        awaiting: null,
         connected: true, problem: null, found_accounts: [], balance: "1284.49994543", pending: 1, network: "Testnet", network_test: true, chain_tag: "EPT1", explorer_site: "explorer.testnet.eonproof.com", maturing: "3120", maturing_rewards: 312, unlock_in_blocks: 188, block_time_secs: 120, height: 48211, peers: 6, chain_id: 2005440426, light: false, behind: false,
         genesis: "5e97806f55486abe", chain_scheme: session.scheme, key_missing: false, key_change: "none", new_scheme: null,
         history: [

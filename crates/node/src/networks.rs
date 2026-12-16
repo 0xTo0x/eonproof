@@ -41,6 +41,17 @@ pub const KNOWN: &[Known] = &[
 static TEXTS: RwLock<Vec<(&'static str, SignedMessage)>> = RwLock::new(Vec::new());
 
 impl Known {
+    /// A network made up for a test, known to nothing but whoever holds it.
+    #[doc(hidden)]
+    pub fn for_test(name: &'static str, title: &'static str, spec: &ChainSpec) -> Known {
+        Known { name, title, test: true, explorer_url: "", spec_json: Box::leak(serde_json::to_string(spec).expect("a chain spec is JSON").into_boxed_str()) }
+    }
+
+    /// Where this network's first block's text is published and who signs it, while it awaits it.
+    pub fn start_rules(&self) -> Option<crate::start::Start> {
+        if self.awaits_start() { self.built_in().start } else { None }
+    }
+
     /// The network's settings exactly as this build carries them.
     fn built_in(&self) -> ChainSpec {
         serde_json::from_str(self.spec_json).expect("built-in chain spec is valid")
@@ -202,6 +213,9 @@ mod tests {
         assert!(known.learn(&sign("another text")).unwrap_err().contains("another text"));
         assert_eq!(known.genesis().unwrap(), want);
         assert_eq!(known.start_time(), 1_800_000_000);
+        // Where to ask is told only while there is something to ask for.
+        assert!(known.start_rules().is_none());
+        assert!(Known::for_test("waiting-test-2", "Waiting", &spec).start_rules().is_some());
     }
 
     /// What mainnet is, as far as it can be known before it starts. A change

@@ -13,7 +13,8 @@ export const VERSION: string = __APP_VERSION__;
 
 export type Candidate = { scheme: string; address: string; balance: string | null; used: boolean; recommended: boolean };
 /** An official network this version of the wallet knows. */
-export type NetworkChoice = { name: string; title: string; test: boolean; current: boolean };
+/** `starts` is set (seconds since 1970) for a network that has not started as far as this wallet knows. */
+export type NetworkChoice = { name: string; title: string; test: boolean; current: boolean; starts: number | null };
 export type Settings = {
   node: string;
   explorer: string;
@@ -103,6 +104,8 @@ export type Overview = {
   behind: boolean;
   /** Accounts of this recovery phrase found on the chain and added since the wallet was opened. */
   found_accounts: string[];
+  /** Set while the wallet waits for a network to start: its name and its start time (seconds since 1970). */
+  awaiting: { title: string; starts: number } | null;
 };
 
 export type Quote = {
