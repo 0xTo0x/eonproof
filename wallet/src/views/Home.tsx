@@ -213,9 +213,9 @@ type Kind = "all" | "received" | "sent";
 function Activity({ history, me, names, onOpen }: { history: HistoryTx[]; me: string; names: Names; onOpen: (tx: HistoryTx) => void }) {
   const [kind, setKind] = useState<Kind>("all");
   const [shown, setShown] = useState(FIRST_SHOWN);
+  const cut = history.length >= HISTORY_LIMIT;
   // Only payments are received or sent. A change of signing key, and anything about a name, is listed
   // under "All" only.
-  const cut = history.length >= HISTORY_LIMIT;
   const of = kind === "all" ? history : history.filter((tx) => tx.type === "transfer" && (tx.from === me) === (kind === "sent"));
   const listed = of.slice(0, shown);
   const choose = (next: Kind) => {
@@ -261,7 +261,7 @@ function Activity({ history, me, names, onOpen }: { history: HistoryTx[]; me: st
           )}
           {cut && of.length <= listed.length && (
             <p className="border-t border-line px-4 py-2.5 text-xs text-slate">
-              Only the latest {HISTORY_LIMIT} transactions are listed here. An explorer shows every one.
+              Only the latest {HISTORY_LIMIT} transactions are listed here.
             </p>
           )}
         </Card>
