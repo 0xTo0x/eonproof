@@ -271,15 +271,27 @@ function Activity({ history, me, names, onOpen }: { history: HistoryTx[]; me: st
 }
 
 /** What a past transaction was, from this account's side. */
-function describe(tx: HistoryTx, me: string, names: Names): { title: string; detail: string; amount: string | null; sent: boolean } {
+function describe(tx: HistoryTx, me: string, names: Names): { title: string; detail: string; amount: string | null; sent: boolean; plain: boolean } {
   const sent = tx.from === me;
   const toSelf = sent && tx.to === me;
+  const who = (address: string | null) => names.get(address ?? "") ?? shorten(address ?? "", 12, 8);
   let title: string;
   let detail: string;
   let amount: string | null = null;
+  // Whether the detail is words and not an address, which is set in the fixed-width face.
+  let plain = false;
   if (tx.type === "rotate_key") {
     title = "Signing key changed";
     detail = `New key: ${tx.new_scheme ?? ""}`;
+  } else if (tx.type === "name_commit") {
+    // A reservation does not say which name: that is its purpose.
+    [title, detail, plain] = ["Name reserved", "The name shows once it is registered", true];
+  } else if (tx.type === "name_register" || tx.type === "name_renew") {
+    [title, detail, plain] = [tx.type === "name_register" ? "Name registered" : "Name renewed", tx.name ?? "", true];
+  } else if (tx.type === "name_transfer") {
+    title = sent ? "Name given away" : "Name received";
+    detail = `${tx.name ?? "A name"} ${sent ? "to" : "from"} ${who(sent ? tx.to : tx.from)}`;
+    plain = true;
   } else if (toSelf) {
     title = "Sent to yourself";
     detail = "Only the fee left the account";
@@ -292,12 +304,12 @@ function describe(tx: HistoryTx, me: string, names: Names): { title: string; det
     detail = `From ${names.get(tx.from) ?? shorten(tx.from, 12, 8)}`;
     amount = `+${coins(tx.amount_coins ?? "0")}`;
   }
-  return { title, detail, amount, sent };
+  return { title, detail, amount, sent, plain };
 }
 
 function Row({ tx, me, names, onOpen }: { tx: HistoryTx; me: string; names: Names; onOpen: () => void }) {
-  const { title, detail, amount, sent } = describe(tx, me, names);
-  const named = tx.type === "transfer" && names.has(sent ? (tx.to ?? "") : tx.from) && tx.to !== tx.from;
+  const { title, detail, amount, sent, plain } = describe(tx, me, names);
+  const named = plain || (tx.type === "transfer" && names.has(sent ? (tx.to ?? "") : tx.from) && tx.to !== tx.from);
   return (
     <li>
       <button type="button" onClick={onOpen} className="flex w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-tint/50">
@@ -369,6 +381,7 @@ function Payment({ tx, me, names, site, tip, onClose }: { tx: HistoryTx; me: str
           {line("From", address(tx.from))}
           {tx.to && line("To", address(tx.to))}
           {tx.type === "rotate_key" && line("New key", tx.new_scheme ?? "")}
+          {tx.name && line("Name", tx.name)}
           {line(
             "Fee",
             <span className="selectable tabular-nums">

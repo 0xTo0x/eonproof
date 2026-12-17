@@ -212,7 +212,14 @@ mockIPC(async (command, args) => {
           // A long history, as a miner in a pool has: one payout after another, up to the 50 a node gives.
           // Open the preview with ?history=long.
           ...(new URLSearchParams(window.location.search).get("history") === "long"
-            ? Array.from({ length: 47 }, (_, i) => ({
+            ? [
+                { id: "0a".repeat(32), type: "name_register" as const, name: "harbour", from: address, to: null, amount_coins: null, new_scheme: null, fee_coins: "0.00004102", block_height: 39960, timestamp: now - 950000 },
+                { id: "0b".repeat(32), type: "name_commit" as const, name: null, from: address, to: null, amount_coins: null, new_scheme: null, fee_coins: "0.00003980", block_height: 39950, timestamp: now - 951000 },
+                { id: "0c".repeat(32), type: "name_transfer" as const, name: "lantern", from: friend, to: address, amount_coins: null, new_scheme: null, fee_coins: "0.00004102", block_height: 39940, timestamp: now - 952000 },
+              ]
+            : []),
+          ...(new URLSearchParams(window.location.search).get("history") === "long"
+            ? Array.from({ length: 44 }, (_, i) => ({
                 id: (i + 16).toString(16).padStart(2, "0").repeat(32), type: "transfer" as const, from: i % 9 === 4 ? address : friend, to: i % 9 === 4 ? friend : address,
                 amount_coins: (0.4 + (i % 7) * 0.13).toFixed(2), new_scheme: null, fee_coins: "0.00003541", block_height: 39900 - i * 31, timestamp: now - 960000 - i * 3700,
               }))

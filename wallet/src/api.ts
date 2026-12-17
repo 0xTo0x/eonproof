@@ -60,7 +60,9 @@ export type MiningStatus = {
 
 export type HistoryTx = {
   id: string;
-  type: "transfer" | "rotate_key";
+  type: "transfer" | "rotate_key" | "name_commit" | "name_register" | "name_renew" | "name_transfer";
+  /** For a transaction about a name: the name, unless it is a reservation, which does not say. */
+  name?: string | null;
   from: string;
   to: string | null;
   amount_coins: string | null;
