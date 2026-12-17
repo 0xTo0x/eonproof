@@ -202,6 +202,9 @@ function Starting({ title, starts, address }: { title: string; starts: number; a
 /** How many past transactions are listed at first, and how many more each "Show earlier" adds. */
 const FIRST_SHOWN = 8;
 const SHOWN_MORE = 20;
+/** The most a node gives of an account's history: the newest this many (ADDRESS_TXS_SHOWN in the node's
+ *  explorer). A history of this length is taken to have earlier entries that are not here. */
+const HISTORY_LIMIT = 50;
 
 type Kind = "all" | "received" | "sent";
 
@@ -210,7 +213,9 @@ type Kind = "all" | "received" | "sent";
 function Activity({ history, me, names, onOpen }: { history: HistoryTx[]; me: string; names: Names; onOpen: (tx: HistoryTx) => void }) {
   const [kind, setKind] = useState<Kind>("all");
   const [shown, setShown] = useState(FIRST_SHOWN);
-  // A change of signing key is neither: it is listed under "All" only.
+  // Only payments are received or sent. A change of signing key, and anything about a name, is listed
+  // under "All" only.
+  const cut = history.length >= HISTORY_LIMIT;
   const of = kind === "all" ? history : history.filter((tx) => tx.type === "transfer" && (tx.from === me) === (kind === "sent"));
   const listed = of.slice(0, shown);
   const choose = (next: Kind) => {
@@ -235,7 +240,13 @@ function Activity({ history, me, names, onOpen }: { history: HistoryTx[]; me: st
         </div>
       )}
       {of.length === 0 ? (
-        <p className="text-sm text-slate">{kind === "received" ? "Nothing received yet." : "Nothing sent yet."}</p>
+        <p className="text-sm text-slate">
+          {cut
+            ? `None ${kind === "received" ? "received" : "sent"} among the latest ${HISTORY_LIMIT} transactions. Earlier ones are not listed here.`
+            : kind === "received"
+              ? "Nothing received yet."
+              : "Nothing sent yet."}
+        </p>
       ) : (
         <Card>
           <ul className="divide-y divide-line">
@@ -247,6 +258,11 @@ function Activity({ history, me, names, onOpen }: { history: HistoryTx[]; me: st
             <button type="button" onClick={() => setShown(shown + SHOWN_MORE)} className="w-full border-t border-line px-4 py-2.5 text-sm font-semibold hover:bg-tint/50">
               Show earlier <span className="font-normal text-slate">· {group(of.length - listed.length)} more</span>
             </button>
+          )}
+          {cut && of.length <= listed.length && (
+            <p className="border-t border-line px-4 py-2.5 text-xs text-slate">
+              Only the latest {HISTORY_LIMIT} transactions are listed here. An explorer shows every one.
+            </p>
           )}
         </Card>
       )}
