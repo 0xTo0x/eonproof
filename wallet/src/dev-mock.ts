@@ -209,6 +209,13 @@ mockIPC(async (command, args) => {
           { id: "a1".repeat(32), type: "transfer", from: friend, to: address, amount_coins: "250", new_scheme: null, fee_coins: "0.00003541", block_height: 48190, timestamp: now - 2400 },
           { id: "b2".repeat(32), type: "transfer", from: address, to: friend, amount_coins: "12.5", new_scheme: null, fee_coins: "0.00005457", block_height: 47112, timestamp: now - 90000 },
           { id: "c3".repeat(32), type: "rotate_key", from: address, to: null, amount_coins: null, new_scheme: "hybrid-ed25519-ml-dsa-65", fee_coins: "0.00019709", block_height: 40021, timestamp: now - 900000 },
+          // A long history, as a miner in a pool has: one payout after another. Open the preview with ?history=long.
+          ...(new URLSearchParams(window.location.search).get("history") === "long"
+            ? Array.from({ length: 70 }, (_, i) => ({
+                id: (i + 16).toString(16).padStart(2, "0").repeat(32), type: "transfer" as const, from: i % 9 === 4 ? address : friend, to: i % 9 === 4 ? friend : address,
+                amount_coins: (0.4 + (i % 7) * 0.13).toFixed(2), new_scheme: null, fee_coins: "0.00003541", block_height: 39900 - i * 31, timestamp: now - 960000 - i * 3700,
+              }))
+            : []),
         ],
       };
     case "quote_payment":

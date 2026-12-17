@@ -99,13 +99,7 @@ export function Home({ session, overview, go }: { session: Session; overview: Ov
         ) : overview.history.length === 0 ? (
           <p className="text-sm text-slate">No payments yet. Share your address from Receive to get your first coins.</p>
         ) : (
-          <Card>
-            <ul className="divide-y divide-line">
-              {overview.history.map((tx) => (
-                <Row key={tx.id} tx={tx} me={session.address} names={names} onOpen={() => setShown(tx)} />
-              ))}
-            </ul>
-          </Card>
+          <Activity history={overview.history} me={session.address} names={names} onOpen={setShown} />
         )}
       </section>
       {shown && <Payment tx={shown} me={session.address} names={names} site={overview?.explorer_site ?? null} tip={overview?.connected ? overview.height : null} onClose={() => setShown(null)} />}
@@ -202,6 +196,61 @@ function Starting({ title, starts, address }: { title: string; starts: number; a
         <AddressBlock address={address} />
       </div>
     </Card>
+  );
+}
+
+/** How many past transactions are listed at first, and how many more each "Show earlier" adds. */
+const FIRST_SHOWN = 8;
+const SHOWN_MORE = 20;
+
+type Kind = "all" | "received" | "sent";
+
+/** Past transactions, newest first: the latest few, and earlier ones when asked for, so that the page
+ *  stays the same length however long the account's history grows. */
+function Activity({ history, me, names, onOpen }: { history: HistoryTx[]; me: string; names: Names; onOpen: (tx: HistoryTx) => void }) {
+  const [kind, setKind] = useState<Kind>("all");
+  const [shown, setShown] = useState(FIRST_SHOWN);
+  // A change of signing key is neither: it is listed under "All" only.
+  const of = kind === "all" ? history : history.filter((tx) => tx.type === "transfer" && (tx.from === me) === (kind === "sent"));
+  const listed = of.slice(0, shown);
+  const choose = (next: Kind) => {
+    setKind(next);
+    setShown(FIRST_SHOWN);
+  };
+  return (
+    <>
+      {history.length > FIRST_SHOWN && (
+        <div className="mb-3 flex gap-1.5" role="group" aria-label="Which payments to list">
+          {(["all", "received", "sent"] as const).map((each) => (
+            <button
+              key={each}
+              type="button"
+              aria-pressed={kind === each}
+              onClick={() => choose(each)}
+              className={`rounded-full border px-3 py-1 text-xs font-semibold ${kind === each ? "border-ink bg-ink text-fog" : "border-line text-slate hover:bg-tint/50"}`}
+            >
+              {each === "all" ? "All" : each === "received" ? "Received" : "Sent"}
+            </button>
+          ))}
+        </div>
+      )}
+      {of.length === 0 ? (
+        <p className="text-sm text-slate">{kind === "received" ? "Nothing received yet." : "Nothing sent yet."}</p>
+      ) : (
+        <Card>
+          <ul className="divide-y divide-line">
+            {listed.map((tx) => (
+              <Row key={tx.id} tx={tx} me={me} names={names} onOpen={() => onOpen(tx)} />
+            ))}
+          </ul>
+          {of.length > listed.length && (
+            <button type="button" onClick={() => setShown(shown + SHOWN_MORE)} className="w-full border-t border-line px-4 py-2.5 text-sm font-semibold hover:bg-tint/50">
+              Show earlier <span className="font-normal text-slate">· {group(of.length - listed.length)} more</span>
+            </button>
+          )}
+        </Card>
+      )}
+    </>
   );
 }
 
