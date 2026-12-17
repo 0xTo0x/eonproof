@@ -5,17 +5,22 @@ import { useEffect, useState } from "react";
 /** How long after its start time a network is still taken to be starting: the first block needs a moment. */
 const STARTING_FOR = 15 * 60;
 
-export default function ErrorPage({ reset }: { error: Error; reset: () => void }) {
+/** What /api/starts answered, kept between tries: each try draws this page anew, and would otherwise ask
+ * again and show nothing meanwhile. Undefined until it has answered. */
+let known: number | null | undefined;
+
+export default function ErrorPage({ retry }: { error: Error; retry: () => void }) {
   // When the network starts, if this explorer was told (see api/starts), and the time now.
-  const [starts, setStarts] = useState<number | null>(null);
-  const [now, setNow] = useState(0);
+  const [starts, setStarts] = useState<number | null>(known ?? null);
+  const [now, setNow] = useState(() => (known === undefined ? 0 : Math.floor(Date.now() / 1000)));
   // Nothing is drawn until the answer is here, so that no fault is reported for a moment first.
-  const [asked, setAsked] = useState(false);
+  const [asked, setAsked] = useState(known !== undefined);
   useEffect(() => {
     let gone = false;
     fetch("/api/starts")
       .then((answer) => answer.json())
       .then((told: { starts: number | null }) => {
+        known = told.starts;
         if (gone) return;
         setStarts(told.starts);
         setNow(Math.floor(Date.now() / 1000));
@@ -34,9 +39,10 @@ export default function ErrorPage({ reset }: { error: Error; reset: () => void }
   const starting = starts !== null && now >= starts && now < starts + STARTING_FOR;
   useEffect(() => {
     if (!starting) return;
-    const timer = setInterval(reset, 5000);
+    // `retry` fetches the page again from the node; clearing the fault alone would draw the failed answer again.
+    const timer = setInterval(retry, 5000);
     return () => clearInterval(timer);
-  }, [starting, reset]);
+  }, [starting, retry]);
 
   if (!asked) return null;
   if (starts !== null && now > 0 && now < starts) {
@@ -73,7 +79,7 @@ export default function ErrorPage({ reset }: { error: Error; reset: () => void }
         The explorer reads from a node, and that node is not reachable right now. Nothing is wrong with the chain
         itself.
       </p>
-      <button onClick={reset} className="mt-6 rounded-md bg-ink px-4 py-2 text-sm font-semibold text-fog">
+      <button onClick={retry} className="mt-6 rounded-md bg-ink px-4 py-2 text-sm font-semibold text-fog">
         Try again
       </button>
     </div>

@@ -21,6 +21,10 @@ npm run build && EXPLORER_API_URL=http://127.0.0.1:8646 npm start   # production
 
 `EXPLORER_API_URL` defaults to `http://127.0.0.1:8646`.
 
+For a network that has not started, set `EXPLORER_STARTS` to its start time in seconds since 1970. While the
+node has no chain to answer from, the pages then say when the network starts, count down to it, and show the
+first block by themselves once it is here.
+
 ## Deploying a public explorer
 
 - Run it against a node that holds no funds and mines to no wallet you care
