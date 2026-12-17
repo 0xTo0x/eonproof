@@ -3,6 +3,9 @@
 use eonproof::explorer;
 use eonproof::message::SignedMessage;
 use eonproof::node::{self, NodeConfig, unix_now};
+use eonproof::store::BlockStore;
+use eonproof_core::block::{BLOCK_VERSION, Block, BlockHeader};
+use eonproof_core::chain::{Chain, execute_block};
 use eonproof_core::params::{COIN, ChainParams};
 use eonproof_core::sig::{Address, Scheme, SecretKey};
 use eonproof_core::tx::Tx;
@@ -258,4 +261,97 @@ fn explorer_shows_blocks_transactions_and_addresses() {
 
     stop.store(true, Ordering::SeqCst);
     node.stop();
+}
+
+/// A payment confirmed in a block that is then replaced is confirmed again in the chain that
+/// replaced it, often at the same place. The address it paid lists it once, and a place left
+/// from a replaced block does not take the room of an earlier payment.
+#[test]
+fn an_address_lists_each_payment_once_after_a_reorganisation() {
+    let keys: Vec<SecretKey> = (0..2).map(|_| SecretKey::generate(Scheme::MlDsa65).unwrap()).collect();
+    let from: Vec<Address> = keys.iter().map(|key| key.public_key().unwrap().address()).collect();
+    let bob = Address([0x22; 32]);
+    let mut params = ChainParams::dev(unix_now() - 1_000_000);
+    params.chain_id = 515152;
+    params.initial_difficulty = 64;
+    params.min_difficulty = 64;
+    params.alloc = from.iter().map(|addr| (*addr, 1_000 * COIN)).collect();
+    let pay = |who: usize, nonce: u64, to: Address| Tx::transfer(params.chain_id, &keys[who], from[who], nonce, 100_000, to, COIN, nonce == 0).unwrap();
+    let payments: Vec<Tx> = (0..55).map(|nonce| pay(0, nonce, bob)).collect();
+    // Two more that have nothing to do with the address, only in the heavier chain.
+    let (other, last) = (pay(1, 0, Address([0x33; 32])), pay(1, 1, Address([0x33; 32])));
+
+    let mine = |chain: &mut Chain, txs: Vec<Tx>, miner: u8| -> Block {
+        let (height, miner) = (chain.height() + 1, Address([miner; 32]));
+        let state = execute_block(&params, chain.tip_state(), height, &miner, &txs, None).unwrap();
+        let header = BlockHeader {
+            version: BLOCK_VERSION,
+            chain_id: params.chain_id,
+            height,
+            prev_hash: chain.tip_hash(),
+            tx_root: Block::tx_root(&txs),
+            state_root: state.root_hash(),
+            timestamp: chain.min_next_timestamp(),
+            difficulty: chain.next_difficulty(),
+            miner,
+            nonce: 0,
+        };
+        let mut block = Block { header, txs };
+        assert!(block.header.grind(u64::MAX));
+        chain.add_block(&block, unix_now()).unwrap();
+        block
+    };
+    // Both chains share 52 blocks with a payment in each. The last three payments are in the next
+    // three blocks of either, the first of them one place later in the heavier chain.
+    let (mut ours, mut theirs) = (Chain::new(params.clone()).unwrap(), Chain::new(params.clone()).unwrap());
+    let mut light: Vec<Block> = payments[..52].iter().map(|tx| mine(&mut ours, vec![tx.clone()], 1)).collect();
+    for block in &light {
+        theirs.add_block(block, unix_now()).unwrap();
+    }
+    let mut heavy = light.clone();
+    for (i, tx) in payments[52..].iter().enumerate() {
+        light.push(mine(&mut ours, vec![tx.clone()], 1));
+        heavy.push(mine(&mut theirs, if i == 0 { vec![other.clone(), tx.clone()] } else { vec![tx.clone()] }, 2));
+    }
+    heavy.push(mine(&mut theirs, vec![], 2));
+    heavy.push(mine(&mut theirs, vec![last.clone()], 2));
+
+    let start = |name: &str, blocks: &[Block], peers: Vec<SocketAddr>| {
+        let dir = std::env::temp_dir().join(format!("eonproof-explorer-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut store, _) = BlockStore::open(&dir.join("blocks.log"), params.max_block_bytes as usize).unwrap();
+        for block in blocks {
+            store.append(block).unwrap();
+        }
+        drop(store);
+        let mut config = NodeConfig::new(params.clone());
+        config.listen = Some("127.0.0.1:0".parse().unwrap());
+        config.data_dir = Some(dir.clone());
+        config.peers = peers.into_iter().map(Into::into).collect();
+        (node::start(config).unwrap(), dir)
+    };
+    let (node, dir) = start("lighter", &light, vec![]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let (addr, _thread) = explorer::serve("127.0.0.1:0".parse().unwrap(), node.client(), "test".into(), stop.clone()).unwrap();
+    let json = |path: &str| -> serde_json::Value { serde_json::from_str(&get(addr, path).2).unwrap() };
+    let ids = |value: &serde_json::Value| -> Vec<String> { value["transactions"].as_array().unwrap().iter().map(|tx| tx["id"].as_str().unwrap().to_string()).collect() };
+    let newest: Vec<String> = payments.iter().rev().take(50).map(|tx| tx.id().to_hex()).collect();
+    let indexed = |tx: &Tx| get(addr, &format!("/api/tx/{}", tx.id())).0 == 200;
+    wait_for("the lighter chain to be indexed", || indexed(&payments[54]));
+    assert_eq!(ids(&json(&format!("/api/address/{bob}"))), newest);
+
+    let (peer, peer_dir) = start("heavier", &heavy, vec![node.p2p_addr.unwrap()]);
+    wait_for("the heavier chain to be indexed", || indexed(&last));
+    assert_eq!(ids(&json(&format!("/api/address/{bob}"))), newest, "after the reorganisation");
+    // A wallet without a node of its own is given the same ones.
+    let proved = json(&format!("/api/light/history/{bob}"));
+    let heights: Vec<u64> = proved["transactions"].as_array().unwrap().iter().map(|tx| tx["height"].as_u64().unwrap()).collect();
+    assert_eq!(heights, (6..=55).rev().collect::<Vec<u64>>());
+
+    stop.store(true, Ordering::SeqCst);
+    peer.stop();
+    node.stop();
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(peer_dir);
 }

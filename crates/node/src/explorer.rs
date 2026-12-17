@@ -59,6 +59,8 @@ use std::time::{Duration, Instant};
 const BLOCKS_PER_PAGE: u64 = 25;
 /// Most transactions listed on an address page.
 const ADDRESS_TXS_SHOWN: usize = 50;
+/// Most places looked at to find them: some may be left from blocks since replaced.
+const ADDRESS_PLACES_READ: usize = 2 * ADDRESS_TXS_SHOWN;
 /// Most stamps of one document listed; the first is the one that matters.
 const STAMPS_SHOWN: usize = 20;
 /// Entries to one puzzle listed in one answer, oldest first. The rest follow a page at a time.
@@ -143,10 +145,7 @@ impl Index {
             let pos = (height, i as u32);
             self.by_tx.insert(tx.id(), pos);
             let mut note = |addr: Address| {
-                let list = self.by_address.entry(addr).or_default();
-                if list.last() != Some(&pos) {
-                    list.push(pos);
-                }
+                add_place(self.by_address.entry(addr).or_default(), pos);
             };
             note(tx.body.from);
             // The address a name is handed to sees that in its own history.
@@ -156,16 +155,10 @@ impl Index {
             if let TxAction::Transfer { to, memo, .. } = &tx.body.action {
                 note(*to);
                 if let Some(fingerprint) = crate::stamp::fingerprint_in(memo) {
-                    let list = self.by_stamp.entry(fingerprint).or_default();
-                    if list.last() != Some(&pos) {
-                        list.push(pos);
-                    }
+                    add_place(self.by_stamp.entry(fingerprint).or_default(), pos);
                 }
                 if let Some((puzzle, _)) = crate::hunt::entry_in(memo) {
-                    let list = self.by_hunt.entry(puzzle).or_default();
-                    if list.last() != Some(&pos) {
-                        list.push(pos);
-                    }
+                    add_place(self.by_hunt.entry(puzzle).or_default(), pos);
                 }
                 if let Some((puzzle, key)) = crate::hunt::key_in(memo) {
                     // The first few an address gives are kept; it has no use for more than its entries.
@@ -185,6 +178,16 @@ impl Index {
             size: block.encode().len() as u32,
         });
     }
+}
+
+/// Adds the place of a transaction to a list kept in the chain's order. Blocks are added in
+/// order, so a place already there that is not before this one was in a block since replaced, or
+/// is this same place noted twice. Either way it goes, and no place is listed twice.
+fn add_place(list: &mut Vec<TxPos>, place: TxPos) {
+    while list.last().is_some_and(|last| *last >= place) {
+        list.pop();
+    }
+    list.push(place);
 }
 
 /// Whether a transaction belongs in an address's history: it sent it, was paid by it, or was handed a name by it.
@@ -831,13 +834,14 @@ impl Explorer {
         let positions: Vec<TxPos> = {
             let Ok(index) = self.index.lock() else { return Page::Unavailable };
             let list = index.by_address.get(&addr).map(Vec::as_slice).unwrap_or(&[]);
-            let mut recent: Vec<TxPos> = list.iter().rev().take(ADDRESS_TXS_SHOWN).copied().collect();
-            recent.dedup();
-            recent
+            list.iter().rev().take(ADDRESS_PLACES_READ).copied().collect()
         };
         let mut blocks: HashMap<u64, Option<(Block, Vec<Hash32>)>> = HashMap::new();
         let (mut found, mut unproved) = (Vec::new(), 0u64);
         for (height, i) in positions {
+            if found.len() as u64 + unproved == ADDRESS_TXS_SHOWN as u64 {
+                break;
+            }
             if !blocks.contains_key(&height) {
                 let Ok(block) = self.client.block(BlockRef::Height(height)) else { return Page::Unavailable };
                 blocks.insert(height, block.map(|b| { let hashes = b.txs.iter().map(Tx::witness_hash).collect(); (b, hashes) }));
@@ -1009,13 +1013,14 @@ impl Explorer {
         let (positions, total) = {
             let index = self.index.lock().map_err(|_| ())?;
             let list = index.by_address.get(addr).map(Vec::as_slice).unwrap_or(&[]);
-            let mut recent: Vec<TxPos> = list.iter().rev().take(ADDRESS_TXS_SHOWN).copied().collect();
-            recent.dedup();
-            (recent, list.len())
+            (list.iter().rev().take(ADDRESS_PLACES_READ).copied().collect::<Vec<TxPos>>(), list.len())
         };
         let mut blocks: HashMap<u64, Block> = HashMap::new();
         let mut found = Vec::new();
         for (height, i) in positions {
+            if found.len() == ADDRESS_TXS_SHOWN {
+                break;
+            }
             if !blocks.contains_key(&height) {
                 match self.client.block(BlockRef::Height(height)).map_err(|_| ())? {
                     None => continue,
